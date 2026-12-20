@@ -18,8 +18,8 @@ include $(DEVKITARM)/ds_rules
 # all directories are relative to this makefile
 #---------------------------------------------------------------------------------
 BUILD       :=  build
-SOURCES     :=  source/emucore source/common source  
-INCLUDES    :=  source/emucore source/common include
+SOURCES     :=  source/emucore source/common source/speakjet source
+INCLUDES    :=  source/emucore source/common source/speakjet include
 DATA        :=  data
 GRAPHICS    :=  gfx
 
@@ -31,6 +31,10 @@ ARCH	:=
 CFLAGS	:=	-Wall -g -Wno-dangling-pointer -O2 -march=armv5te -mtune=arm946e-s -fomit-frame-pointer -ffast-math $(ARCH) -falign-functions=32 -frename-registers -finline-functions -fpredictive-commoning -floop-interchange  -ftree-partial-pre -fno-semantic-interposition
 
 CFLAGS	+=	$(INCLUDE) -DARM9
+ATARIVOX_PROFILE ?= 0
+CFLAGS  +=  -DATARIVOX_PROFILE=$(ATARIVOX_PROFILE)
+SJFP_ENABLE_WIZARD_ROM ?= 1
+CFLAGS  +=  -DSJFP_ENABLE_WIZARD_ROM=$(SJFP_ENABLE_WIZARD_ROM)
 CXXFLAGS	:=	$(CFLAGS) -fno-rtti -fno-exceptions
 
 ASFLAGS	:=	$(ARCH) -march=armv5te -mtune=arm946e-s
@@ -63,6 +67,7 @@ export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
 					$(foreach dir,$(DATA),$(CURDIR)/$(dir))
  
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+CFILES		:=	$(filter-out speakjet_tables.c speakjetfp_tables.c,$(CFILES))
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
