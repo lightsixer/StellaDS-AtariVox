@@ -906,6 +906,8 @@ static unsigned test_stream_words(sjfp_rom_bank *bank)
         assert(actual == quantized);
       } else assert(!actual && !expected);
       assert(sj_buffered(source) == sj_buffered(cached));
+      if (sjfp_rom_mismatch(cached))
+        fprintf(stderr, "Cached word %u mismatch at tick %u\n", w, tick);
       assert(!sjfp_rom_mismatch(cached));
       assert(++tick < CHIP_RATE * 4);
     }
@@ -1073,9 +1075,117 @@ static void test_ruby_mode(const char *path)
   sjfp_free_rom_bank(bank);
 }
 
+static void test_stratovox_mode(const char *path)
+{
+  uint8_t image[32768], bad[32768];
+  FILE *input = fopen(path, "rb");
+  assert(input && fread(image, 1, sizeof image, input) == sizeof image);
+  assert(fgetc(input) == EOF && fclose(input) == 0);
+  enum sjfp_rom_result result;
+#if !SJFP_ENABLE_WIZARD_ROM
+  rom_progress_count = 0;
+  assert(!sjfp_new_rom_bank(image, sizeof image, &result,
+                            test_wizard_progress, &rom_progress_count));
+  assert(result == SJFP_ROM_UNSUPPORTED && !rom_progress_count);
+  puts("Stratovox ROM cache quarantine: no preparation, explicit unsupported result");
+  return;
+#endif
+  sjfp_rom_bank extracted = {0};
+  rom_layout layout = {0};
+  assert(rom_extract(image, sizeof image, &extracted, &layout, &result));
+  assert(extracted.count == 13 && extracted.stream_words && !layout.phrases);
+  memcpy(bad, image, sizeof bad);
+  bad[0x5d42] = 0;
+  assert(!sjfp_new_rom_bank(bad, sizeof bad, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  memcpy(bad, image, sizeof bad);
+  bad[0x5e3a] = 0;
+  assert(!sjfp_new_rom_bank(bad, sizeof bad, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  memcpy(bad, image, sizeof bad);
+  bad[0x69c0] = 0xfb;
+  bad[0x69c4] = 0xbf;
+  memcpy(bad + 0x6bfb, "\\0RVX", 5);
+  assert(!sjfp_new_rom_bank(bad, sizeof bad, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  rom_abort_test immediate = {0, 0, 0, UINT_MAX};
+  assert(!sjfp_new_rom_bank_bounded(image, sizeof image, &result,
+      test_abort_progress, &immediate, test_rom_abort, &immediate));
+  assert(result == SJFP_ROM_TIMEOUT);
+  rom_abort_test partial = {0, UINT_MAX, 0, 5};
+  assert(!sjfp_new_rom_bank_bounded(image, sizeof image, &result,
+      test_abort_progress, &partial, test_rom_abort, &partial));
+  assert(result == SJFP_ROM_TIMEOUT && partial.completed == 5);
+  rom_progress_count = 0;
+  sjfp_rom_bank *bank = sjfp_new_rom_bank(image, sizeof image, &result,
+      test_wizard_progress, &rom_progress_count);
+  assert(bank && result == SJFP_ROM_OK && bank->stream_words);
+  assert(rom_progress_count == bank->count + 1);
+  printf("Stratovox ROM bank: %zu bytes, %u entries\n", bank->bytes, bank->count);
+  bank = test_disk_bank(bank);
+  test_stream_words(bank);
+  sj_chip *full = sj_new(), *cached = sj_new();
+  assert(full && cached);
+  sjfp_set_rom_bank(cached, bank);
+  uint64_t cached_ticks = 0, full_ticks = 0;
+  const unsigned phrases[] = {0x4c88, 0x5d42, 0x5d58, 0x5d72, 0x5d8b, 0x5da5,
+                              0x5db8, 0x5dc1, 0x5dd4, 0x5df8, 0x5e16, 0x5e3e, 0x5e52};
+  for (unsigned w = 0; w < sizeof phrases / sizeof phrases[0]; ++w) {
+    unsigned end = phrases[w];
+    while (end < sizeof image && image[end] != 255) ++end;
+    assert(end < sizeof image);
+    unsigned length = end - phrases[w], sent = 0, full_end = 0, cached_end = 0;
+    for (unsigned tick = 0; sent < length || full->count || full->sounding ||
+         cached->count || cached->sounding; ++tick) {
+      if (sent < length && tick % (CHIP_RATE / 60) == 0 &&
+          !sj_buffer_half_full(full) && !sj_buffer_half_full(cached)) {
+        uint8_t byte = image[phrases[w] + sent];
+        assert(sj_write_byte(full, byte) && sj_write_byte(cached, byte));
+        ++sent;
+      }
+      if (!cached->sounding) next_command(cached);
+      if (cached->rom_segment) ++cached_ticks;
+      else if (cached->sounding) ++full_ticks;
+      synth_tick(full);
+      synth_tick(cached);
+      if (full->sounding || full->count) full_end = tick + 1;
+      if (cached->sounding || cached->count) cached_end = tick + 1;
+      if (sjfp_rom_mismatch(cached)) fprintf(stderr, "Stratovox phrase %u misses at %u\n", w, tick);
+      assert(!sjfp_rom_mismatch(cached) && tick < CHIP_RATE * 30);
+    }
+    if (full_end)
+      assert(cached_end && abs((int)full_end - (int)cached_end) <= CHIP_RATE / 25);
+    assert(!cached->count && !cached->sounding);
+  }
+  printf("Stratovox phrase ticks: cached=%llu full=%llu\n",
+         (unsigned long long)cached_ticks, (unsigned long long)full_ticks);
+  assert(cached_ticks && !full_ticks);
+  sj_power_on(cached);
+  sjfp_set_rom_bank(cached, bank);
+  unsigned sent = 0, phrase = 0, position = phrases[0];
+  for (unsigned tick = 0; tick < CHIP_RATE * 6; ++tick) {
+    if (tick % (CHIP_RATE / 60) == 0) {
+      if (sent == 25) {
+        sent = 0;
+        phrase = (phrase + 1) % (sizeof phrases / sizeof phrases[0]);
+        position = phrases[phrase];
+      }
+      if (image[position] != 255 && !sj_buffer_half_full(cached))
+        assert(sj_write_byte(cached, image[position++]));
+      ++sent;
+    }
+    synth_tick(cached);
+    assert(!sjfp_rom_mismatch(cached));
+  }
+  sj_free(full);
+  sj_free(cached);
+  sjfp_free_rom_bank(bank);
+  free(extracted.words);
+}
+
 int main(int argc, char** argv)
 {
-  assert(argc <= 4);
+  assert(argc <= 5);
   test_rounding();
   test_volume_changes();
   test_phase_steps();
@@ -1091,7 +1201,8 @@ int main(int argc, char** argv)
   test_rom_preparation_budget();
   test_rom_mode(argc >= 2 ? argv[1] : NULL);
   if (argc >= 3) test_wizard_mode(argv[2]);
-  if (argc == 4) test_ruby_mode(argv[3]);
+  if (argc >= 4) test_ruby_mode(argv[3]);
+  if (argc == 5) test_stratovox_mode(argv[4]);
   puts("SpeakJet arithmetic, controls, sample rates, filters and settled silence: OK");
   return 0;
 }

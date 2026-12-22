@@ -1493,8 +1493,10 @@ static bool scp_byte(sj_chip *sj, uint8_t c) {
 }
 
 bool sj_write(sj_chip *sj, uint8_t code, uint8_t data) {
+  const bool scp_opening = (!sj->scp && !sj->esc && code == '\\') ||
+                           (sj->esc && code == '0');
   if (sj_command_size(code) == 1 && scp_byte(sj, code)) {
-    sj->rom_matching = false;
+    if (!scp_opening) sj->rom_matching = false;
     return true;
   }
   int n = sj_command_size(code);
@@ -1860,6 +1862,82 @@ static bool rom_extract_ruby(const uint8_t *image, size_t size, sjfp_rom_bank *b
   return true;
 }
 
+static bool rom_finish_strat_word(sjfp_rom_bank *bank) {
+  rom_word *word = &bank->words[bank->count];
+  if (!word->length) return false;
+  unsigned i = 0;
+  while (i < bank->count && (bank->words[i].length != word->length ||
+         memcmp(bank->words[i].commands, word->commands, word->length))) ++i;
+  if (i == bank->count) ++bank->count;
+  else memset(word, 0, sizeof *word);
+  return bank->count < ROM_WORDS;
+}
+
+static bool rom_extract_stratovox(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
+                                  rom_layout *layout, enum sjfp_rom_result *result) {
+  bool dpc = false;
+  for (unsigned at = 0; at + 4 <= 0xc00; ++at)
+    if (!memcmp(image + at, "DPC+", 4)) { dpc = true; break; }
+  if (!dpc) return false;
+  unsigned producers = 0;
+  for (unsigned offset = 0xc00; offset + 0x1000 <= size; offset += 0x1000) {
+    const uint8_t *p = image + offset;
+    for (unsigned at = 0; at + 30 <= 0x1000; ++at) {
+      const uint8_t *driver = p + at;
+      if (driver[0] != 0xad || driver[1] != 0x80 || driver[2] != 2 ||
+          driver[3] != 0x29 || driver[4] != 2 || driver[5] != 0xf0 ||
+          driver[7] != 0xa0 || driver[8] != 0 || driver[9] != 0xb1 ||
+          driver[11] != 0x49 || driver[12] != 255 || driver[13] != 0xf0 ||
+          driver[15] != 0x85 || driver[17] != 0xe6 || driver[18] != driver[10] ||
+          driver[19] != 0xd0 || driver[20] != 2 || driver[21] != 0xe6 ||
+          driver[22] != (uint8_t)(driver[10] + 1) || driver[23] != 0x38 ||
+          driver[24] != 0xad || driver[25] != 0x81 || driver[26] != 2 ||
+          driver[27] != 0x29 || driver[28] != 0xfe) continue;
+      const uint8_t pointer = driver[10];
+      for (unsigned pos = 0; pos + 8 <= 0x1000; ++pos) {
+        const uint8_t *code = p + pos;
+        if (code[0] != 0xa9 || code[2] != 0x85 || code[3] != pointer ||
+            code[4] != 0xa9 || code[6] != 0x85 ||
+            code[7] != (uint8_t)(pointer + 1)) continue;
+        unsigned address = code[1] | (unsigned)code[5] << 8;
+        if (address < 0x8000 || address >= 0xf000) return false;
+        unsigned cursor = address & 0xfff;
+        if (cursor + 5 > 0x1000 || memcmp(p + cursor, "\\0R", 3)) return false;
+        cursor += 3;
+        if (p[cursor] == 'V') ++cursor;
+        if (p[cursor++] != 'X') return false;
+        if (cursor >= 0x1000) return false;
+        if (p[cursor] == 255) { ++producers; continue; }
+        if (!bank->words && !rom_allocate(bank, ROM_VARIANTS, result)) return false;
+        if (bank->count >= ROM_WORDS) return false;
+        rom_word *word = &bank->words[bank->count];
+        while (cursor < 0x1000 && p[cursor] != 255) {
+          uint8_t value = p[cursor++];
+          if (!(value <= 8 || value == 14 || value == 15 ||
+                (value >= 20 && value <= 23) || value == 26 || value == 30 ||
+                value == 31 || (value >= 128 && value <= 254))) return false;
+          if (value == 31 && word->length) {
+            if (!rom_finish_strat_word(bank)) return false;
+            word = &bank->words[bank->count];
+          }
+          unsigned bytes = sj_command_size(value);
+          if (word->length + bytes > ROM_BYTES || cursor + bytes - 1 >= 0x1000)
+            return false;
+          word->commands[word->length++] = value;
+          if (bytes == 2) word->commands[word->length++] = p[cursor++];
+        }
+        if (cursor == 0x1000 || !rom_finish_strat_word(bank)) return false;
+        ++producers;
+      }
+      break;
+    }
+  }
+  if (producers < 2 || bank->count < 2) return false;
+  bank->stream_words = true;
+  layout->word_count = layout->phrase_count = bank->count;
+  return true;
+}
+
 static bool rom_extract_wizard(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
                                rom_layout *layout, enum sjfp_rom_result *result) {
   for (unsigned offset = 0x1000; offset + 0x1000 <= size; offset += 0x1000) {
@@ -2047,6 +2125,9 @@ static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
   const uint8_t *p = image + 0x1800;
   if (p[0] != 0x2c || p[1] != 0xf4 || p[2] != 0x1f || p[3] != 0x4c) {
     if (rom_extract_ruby(image, size, bank, layout, result)) return true;
+    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
+    if (SJFP_ENABLE_WIZARD_ROM &&
+        rom_extract_stratovox(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
     return SJFP_ENABLE_WIZARD_ROM &&
            rom_extract_wizard(image, size, bank, layout, result);

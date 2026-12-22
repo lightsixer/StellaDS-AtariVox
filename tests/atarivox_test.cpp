@@ -502,7 +502,7 @@ static void checkPCMDiskStartup()
 
 static void checkROMSpeech(const char* path, unsigned game = 0)
 {
-  const bool wizard = game == 1, ruby = game == 2;
+  const bool wizard = game == 1, ruby = game == 2, stratovox = game == 3;
   std::vector<uint8_t> image(32768);
   FILE* input = fopen(path, "rb");
   assert(input && fread(image.data(), 1, image.size(), input) == image.size());
@@ -520,7 +520,11 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
     }
     while (image[q] != 255) phrase.push_back(image[q++]);
   };
-  if (ruby) {
+  if (stratovox) {
+    unsigned q = 0x5d42;
+    while (q < image.size() && image[q] != 255) phrase.push_back(image[q++]);
+    assert(q < image.size());
+  } else if (ruby) {
     for (unsigned literal : {0x5a68, 0x5a64}) {
       unsigned q = image[literal] | unsigned(image[literal + 1]) << 8;
       while (q < image.size() && image[q] != 255) phrase.push_back(image[q++]);
@@ -547,7 +551,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
   }
   Event event;
 #if SJFP_ENABLE_WIZARD_ROM
-  if (!wizard) {
+  if (!wizard && !stratovox) {
     for (bool below : {false, true}) {
       deadlineProgress = 0;
       deadlineBelowThreshold = below;
@@ -579,7 +583,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
     cacheBuilds = cacheLoads = 0;
     // The loud rubyQ phrase can legitimately clip at 2x gain.
     AtariVox vox(Controller::Right, event, Cpu, 20933,
-        ruby ? AtariVox::Gain1x : AtariVox::Gain2x,
+        (ruby || stratovox) ? AtariVox::Gain1x : AtariVox::Gain2x,
         rate, AtariVox::SynthROM, cacheProgress, image.data(), image.size(),
         cachePath.empty() ? NULL : cachePath.c_str(), CacheMD5);
     if (wizard && !SJFP_ENABLE_WIZARD_ROM) {
@@ -634,7 +638,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
 
 int main(int argc, char** argv)
 {
-  assert(argc <= 4);
+  assert(argc <= 5);
   checkPCMDiskStartup();
   {
     Event event;
@@ -731,7 +735,8 @@ int main(int argc, char** argv)
   checkPlaybackClocks(10466, -3, AtariVox::Rate22050, AtariVox::SynthPCM);
   if (argc >= 2) checkROMSpeech(argv[1]);
   if (argc >= 3) checkROMSpeech(argv[2], 1);
-  if (argc == 4) checkROMSpeech(argv[3], 2);
+  if (argc >= 4) checkROMSpeech(argv[3], 2);
+  if (argc == 5) checkROMSpeech(argv[4], 3);
   puts("AtariVox serial, FIFO, EEPROM delegation, rates, gain, restore and clock-drift audio: OK");
   return 0;
 }

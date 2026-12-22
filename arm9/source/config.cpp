@@ -175,6 +175,11 @@ void LoadConfig(void)
         myGlobalCartInfo = allConfigs.global;
     }
     
+    for (int slot = 0; slot < MAX_CONFIGS; ++slot)
+    {
+        allConfigs.cart[slot].atariVoxSynth = AtariVox::SynthROM;
+    }
+
     ApplyOptions(false);
 }
 
@@ -248,7 +253,6 @@ const struct options_t Game_Option_Table[2][20] =
         {"6532 RAM",   0, {"RANDOM", "CLEAR (ZEROS)"},                                                                                                                                    &myCartInfo.clearRAM,            2},
         {"AVOX GAIN",  0, {"2X (DEFAULT)", "3X", "4X", "0.5X", "1X", "1.5X"},                                                                                                             &myCartInfo.atariVoxGain,        AtariVox::GainCount},
         {"AVOX SR",    0, {"22.05 KHZ", "44.1 KHZ", "48 KHZ", "16 KHZ", "11.025 KHZ"},                                                                                                     &myCartInfo.atariVoxRate,        AtariVox::RateCount, AtariVoxRateOrder},
-        {"AVOX SYNTH", 0, {"FULL", "PRE-RENDERED", "VOX CACHE"},                                                                                                                        &myCartInfo.atariVoxSynth,       AtariVox::SynthCount},
         
         {"GLOB PALET", 0, {"DS OPTIMIZED", "STELLA", "Z26"},                                                                                                                              &myGlobalCartInfo.palette,       3},
         {"GLOB SOUND", 0, {"OFF (MUTE)", "10 kHZ", "15 kHZ", "20 kHZ", "30 kHZ", "WAVE DIRECT"},                                                                                          &myGlobalCartInfo.sound,         6},
@@ -261,15 +265,15 @@ void display_line(uInt8 idx, uInt8 highlight)
     static char strBuf[35];
     if (Game_Option_Table[OptionPage][idx].isNumeric == 1)  // Unsigned 8 bit
     {
-        sprintf(strBuf, " %-11s : %-15d", Game_Option_Table[OptionPage][idx].label, *(Game_Option_Table[OptionPage][idx].option_val));
+        sprintf(strBuf, " %-11s : %-16d", Game_Option_Table[OptionPage][idx].label, *(Game_Option_Table[OptionPage][idx].option_val));
     }
     else if (Game_Option_Table[OptionPage][idx].isNumeric == 2) // Signed 8 bit
     {
-        sprintf(strBuf, " %-11s : %-15d", Game_Option_Table[OptionPage][idx].label, *((Int8*)Game_Option_Table[OptionPage][idx].option_val));
+        sprintf(strBuf, " %-11s : %-16d", Game_Option_Table[OptionPage][idx].label, *((Int8*)Game_Option_Table[OptionPage][idx].option_val));
     }
     else    // Array of strings
     {
-        sprintf(strBuf, " %-11s : %-15s", Game_Option_Table[OptionPage][idx].label, Game_Option_Table[OptionPage][idx].option[*(Game_Option_Table[OptionPage][idx].option_val)]);
+        sprintf(strBuf, " %-11s : %-16s", Game_Option_Table[OptionPage][idx].label, Game_Option_Table[OptionPage][idx].option[*(Game_Option_Table[OptionPage][idx].option_val)]);
     }
     dsPrintValue(1,3+idx, highlight, strBuf);
 }

@@ -53,7 +53,7 @@
 
 extern void dsPrintCartType(char *, int);
 extern void dsSpeechProgress(void*, unsigned, unsigned);
-extern void dsSpeechUnavailable(bool timedOut);
+extern void dsSpeechCacheTimeout();
 extern void dsSpeechStorageError();
 
 static bool speechCacheDirectory(const char* path)
@@ -178,8 +178,8 @@ Console::Console(const uInt8* image, uInt32 size, const char* filename)
           static_cast<AtariVox::SynthMode>(myCartInfo.atariVoxSynth), dsSpeechProgress, image, size,
           cachePath.empty() ? NULL : cachePath.c_str(), md5.c_str());
       myControllers[1] = vox;
-      if (myCartInfo.atariVoxSynth == AtariVox::SynthROM && !vox->hasROMSpeech())
-          dsSpeechUnavailable(vox->romSpeechTimedOut());
+      if (myCartInfo.atariVoxSynth == AtariVox::SynthROM && vox->romSpeechTimedOut())
+          dsSpeechCacheTimeout();
       if (!storageReady || vox->speechCacheStorageFailed()) dsSpeechStorageError();
   }
   else if ((myCartInfo.controllerType == CTR_KEYBOARD0) || (myCartInfo.controllerType == CTR_KEYBOARD1))

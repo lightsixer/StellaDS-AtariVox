@@ -319,12 +319,11 @@ void dsSpeechStorageError()
     dsPrintValue(0,0,0, (char*)"                               ");
 }
 
-void dsSpeechUnavailable(bool timedOut)
+void dsSpeechCacheTimeout()
 {
-    dsPrintValue(0,0,0, (char*)(timedOut ?
-        "CACHE TIMEOUT - USING FULL" : "NO VOX CACHE - USING FULL"));
+    dsPrintValue(0,0,0, (char*)"CACHE TIMEOUT - USING FULL");
     for (unsigned i = 0; i < 60; ++i) { WAITVBL; }
-    dsPrintValue(0,0,0, (char*)"                         ");
+    dsPrintValue(0,0,0, (char*)"                                ");
 }
 
 void dsShowScreenEmu(void)

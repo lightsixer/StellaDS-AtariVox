@@ -36,7 +36,7 @@ void sjfp_free_pcm_bank(sjfp_pcm_bank* bank);
 size_t sjfp_pcm_bank_bytes(const sjfp_pcm_bank* bank);
 void sjfp_set_pcm_bank(sj_chip* sj, const sjfp_pcm_bank* bank);
 
-/* Extract supported Gorf/Wizard/rubyQ speech streams from the loaded ROM and render
+/* Extract supported Gorf/Wizard/rubyQ/Stratovox speech streams from the loaded ROM and render
  * complete words. Unsupported ROMs return NULL without generating tables.
  * Ownership and power-on attachment rules are the same as the phoneme bank. */
 typedef struct sjfp_rom_bank sjfp_rom_bank;
