@@ -294,11 +294,11 @@ Thanks and Credits :
 * To Alekmaul and The Chuckster for porting Stella to the DS.
 * To John Champeau for his support in helping me optimize the emualtor for his advanced arm-assisted games.
 * To Andrew Davie for the MIT-licensed SpeakJet emulation used for AtariVox speech.
-* To Brad Davis for the fixed-point SpeakJet adaptation and AtariVox implementation.
+* To Brad Davis for the fixed-point SpeakJet adaptation and AtariVox implementation with AI assistance.
 
 Version History:
 -----------------------
-8.6\* : 24-Dec-2026(\*) by wavemotion-dave
+8.6\* : XX-Dec-2026(\*) by wavemotion-dave
   * AtariVox real-time speech synthesis for compatible games, with performance-enhancing speech caching for certain titles.
   * Fixed Save/Restore state file path bug when launching .a26 roms from TwilightMenu++
     
