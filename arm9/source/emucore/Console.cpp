@@ -151,23 +151,17 @@ Console::Console(const uInt8* image, uInt32 size, const char* filename)
   {
       myControllers[0] = new Joystick(Controller::Left, *myEvent);
       std::string cachePath;
-      bool storageReady = true;
-      if (myCartInfo.atariVoxSynth != AtariVox::SynthFull)
+      bool storageReady = speechCacheDirectory("/data") && speechCacheDirectory("/data/atarivox");
+      if (storageReady)
       {
-          storageReady = speechCacheDirectory("/data") && speechCacheDirectory("/data/atarivox");
-          if (storageReady && myCartInfo.atariVoxSynth == AtariVox::SynthPCM)
-              cachePath = "/data/atarivox/prerender.avcache";
-          else if (storageReady)
+          const char* slash = strrchr(filename, '/');
+          const char* name = slash ? slash + 1 : filename;
+          if (*name)
+              cachePath = std::string("/data/atarivox/") + name + ".avcache";
+          else
           {
-              const char* slash = strrchr(filename, '/');
-              const char* name = slash ? slash + 1 : filename;
-              if (*name)
-                  cachePath = std::string("/data/atarivox/") + name + ".avcache";
-              else
-              {
-                  fprintf(stderr, "AtariVox: missing ROM filename for speech cache\n");
-                  storageReady = false;
-              }
+              fprintf(stderr, "AtariVox: missing ROM filename for speech cache\n");
+              storageReady = false;
           }
       }
       AtariVox* vox = new AtariVox(Controller::Right, *myEvent,
@@ -175,10 +169,10 @@ Console::Console(const uInt8* image, uInt32 size, const char* filename)
           mySoundFreq + (myCartInfo.soundQuality == SOUND_WAVE ? 75 : 0),
           static_cast<AtariVox::Gain>(myCartInfo.atariVoxGain),
           static_cast<AtariVox::SampleRate>(myCartInfo.atariVoxRate),
-          static_cast<AtariVox::SynthMode>(myCartInfo.atariVoxSynth), dsSpeechProgress, image, size,
+          dsSpeechProgress, image, size,
           cachePath.empty() ? NULL : cachePath.c_str(), md5.c_str());
       myControllers[1] = vox;
-      if (myCartInfo.atariVoxSynth == AtariVox::SynthROM && vox->romSpeechTimedOut())
+      if (vox->romSpeechTimedOut())
           dsSpeechCacheTimeout();
       if (!storageReady || vox->speechCacheStorageFailed()) dsSpeechStorageError();
   }

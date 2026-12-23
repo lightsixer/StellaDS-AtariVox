@@ -63,16 +63,6 @@ typedef struct pcm_sound {
   unsigned shift;
 } pcm_sound;
 
-static const uint8_t pcm_pitches[] = {44, 88, 176};
-static const uint8_t pcm_bends[] = {0, 5, 15};
-enum { PCM_VARIANTS = 9, PCM_SOUNDS = 127 + 72 * (PCM_VARIANTS - 1),
-       PCM_HOP = 128 };
-
-struct sjfp_pcm_bank {
-  pcm_sound sounds[PCM_SOUNDS];
-  size_t bytes;
-};
-
 enum { ROM_WORDS = 127, ROM_BYTES = 32, ROM_VARIANTS = 768,
        ROM_STATES = 64, ROM_PREPARE_STEPS = 32768 };
 typedef struct rom_segment {
@@ -151,14 +141,6 @@ struct sj_chip {
   int output;
   int32_t volume_scale;
   bool idle_settled;
-  const sjfp_pcm_bank* pcm_bank;
-  uint64_t pcm_position;
-  uint32_t pcm_step, pcm_pause;
-  const pcm_sound* pcm_sound;
-  uint32_t pcm_length, pcm_tick, pcm_grain, pcm_previous, pcm_analysis;
-  bool pcm_stretch;
-  int32_t pcm_gain, pcm_last, pcm_from;
-  unsigned pcm_fade;
   const sjfp_rom_bank* rom_bank;
   const rom_word* rom_word;
   const rom_segment* rom_segment;
@@ -820,16 +802,12 @@ static int32_t scp_tick(sj_chip *sj) {
 }
 
 static void next_command(sj_chip *sj);
-static void pcm_start(sj_chip *sj, uint8_t code);
 
 static void finish_sound(sj_chip *sj) {
   sj->rom_segment = NULL;
   if (sj->copies > 0 && sj->copy_code >= 128 && sj->copy_code <= 199) {
     sj->copies--;
-    if (sj->pcm_bank)
-      pcm_start(sj, sj->copy_code);
-    else
-      play_allophone(sj, sj->copy_code, true);
+    play_allophone(sj, sj->copy_code, true);
     return;
   }
   if (sj->active_code >= 128) {
@@ -1031,84 +1009,6 @@ static int32_t rom_tick(sj_chip *sj) {
   return sample;
 }
 
-static int32_t pcm_value(const pcm_sound *sound, uint32_t index) {
-  return index < sound->length ? sound->samples[index] : 0;
-}
-
-static uint32_t pcm_difference(const pcm_sound *sound, uint32_t previous, uint32_t candidate) {
-  uint32_t difference = 0;
-  for (unsigned i = 0; i < PCM_HOP; i += 8) {
-    int32_t delta = pcm_value(sound, previous + i) - pcm_value(sound, candidate + i);
-    difference += delta < 0 ? -delta : delta;
-  }
-  return difference;
-}
-
-static void pcm_next_grain(sj_chip *sj) {
-  const pcm_sound *sound = sj->pcm_sound;
-  sj->pcm_previous = sj->pcm_grain + PCM_HOP;
-  sj->pcm_analysis += sj->pcm_step;
-  uint32_t ideal = sj->pcm_analysis >> 16;
-  uint32_t best = ideal;
-  uint32_t error = UINT32_MAX;
-  /* Match the overlap near the desired source time, preserving waveform phase. */
-  for (int offset = -96; offset <= 96; offset += 8) {
-    int64_t candidate = (int64_t)ideal + offset;
-    if (candidate < 0 || candidate + PCM_HOP >= sound->length) continue;
-    uint32_t difference = pcm_difference(sound, sj->pcm_previous, (uint32_t)candidate);
-    if (difference < error) { error = difference; best = (uint32_t)candidate; }
-  }
-  uint32_t coarse = best;
-  for (int offset = -7; offset <= 7; ++offset) {
-    int64_t candidate = (int64_t)coarse + offset;
-    if (candidate < 0 || candidate + PCM_HOP >= sound->length) continue;
-    uint32_t difference = pcm_difference(sound, sj->pcm_previous, (uint32_t)candidate);
-    if (difference < error) { error = difference; best = (uint32_t)candidate; }
-  }
-  sj->pcm_grain = best;
-}
-
-static int32_t pcm_tick(sj_chip *sj) {
-  if (!sj->sounding)
-    next_command(sj);
-  if (!sj->sounding) {
-    sj->pcm_last = 0;
-    return 0;
-  }
-  int32_t sample = 0;
-  bool finished;
-  if (sj->pcm_pause) {
-    finished = --sj->pcm_pause == 0;
-  } else {
-    const pcm_sound *sound = sj->pcm_sound;
-    uint32_t index = sj->pcm_tick;
-    int32_t value;
-    if (!sj->pcm_stretch) {
-      value = pcm_value(sound, index);
-    } else {
-      unsigned overlap = index & (PCM_HOP - 1);
-      if (index && !overlap) pcm_next_grain(sj);
-      value = pcm_value(sound, sj->pcm_grain + overlap);
-      if (index >= PCM_HOP)
-        value = (pcm_value(sound, sj->pcm_previous + overlap) * (int)(PCM_HOP - overlap) +
-                 value * (int)overlap) / PCM_HOP;
-    }
-    sample = mulq(value * (1 << sound->shift), sj->pcm_gain);
-    ++sj->pcm_tick;
-    sj->pcm_position = (uint64_t)sj->pcm_tick << 16;
-    finished = sj->pcm_tick >= sj->pcm_length;
-  }
-  if (sj->pcm_fade < 32) {
-    ++sj->pcm_fade;
-    sample = sat32(((int64_t)sj->pcm_from * (32 - sj->pcm_fade) +
-                    (int64_t)sample * sj->pcm_fade) / 32);
-  }
-  sj->pcm_last = sample;
-  if (finished)
-    finish_sound(sj);
-  return sample;
-}
-
 static int32_t segment_fraction(sj_chip *sj, int length) {
   if (length <= 1)
     return Q;
@@ -1131,8 +1031,6 @@ static int32_t segment_fraction(sj_chip *sj, int length) {
 }
 
 static int32_t synth_tick(sj_chip *sj) {
-  if (sj->pcm_bank)
-    return pcm_tick(sj);
   if (!sj->sounding)
     next_command(sj);
   if (sj->rom_segment)
@@ -1620,22 +1518,6 @@ static void next_command(sj_chip *sj) {
         if (rom_start(sj, n)) return;
       }
     }
-    if (sj->pcm_bank && (code <= 6 || code == 30 || (code >= 128 && code <= 254))) {
-      sj->copies = code >= 128 && code <= 199 && sj->repeat > 1 ? sj->repeat - 1 : 0;
-      sj->copy_code = code;
-      if (code <= 6 || code == 30) {
-        int ms = code == 30 ? data * 10 : speed_ms(sj, pauses[code], true, false);
-        sj->pcm_pause = ticks(ms);
-        if (!sj->pcm_pause) sj->pcm_pause = 1;
-        sj->pcm_from = sj->pcm_last;
-        sj->pcm_fade = 0;
-        sj->sounding = true;
-      } else {
-        pcm_start(sj, code);
-        sj->repeat = 0;
-      }
-      return;
-    }
     if (code <= 6 || code == 30) {
       int ms = code == 30 ? data * 10 : speed_ms(sj, pauses[code], true, false);
       frame silence = silent_frame();
@@ -1667,104 +1549,6 @@ static void next_command(sj_chip *sj) {
     }
   }
 }
-
-static void pcm_start(sj_chip *sj, uint8_t code) {
-  int kind = code < 200 ? allophones[code - 128].kind : -1;
-  bool vowel = kind == K_VOWEL || kind == K_GLIDE;
-  int duration = speed_ms(sj, 1000, code >= 200, vowel);
-  if (code < 200 && kind != K_STOP && kind != K_AFFR) {
-    if (sj->fast && kind != K_VSTOP) duration = duration * 2 / 3;
-    if (sj->slow) duration = duration * 4 / 3;
-  }
-  if (duration < 1) duration = 1;
-  unsigned variant = 0;
-  if (code < 200) {
-    unsigned p = 0, b = 0;
-    for (unsigned i = 1; i < 3; ++i) {
-      if (abs((int)sj->pitch - pcm_pitches[i]) < abs((int)sj->pitch - pcm_pitches[p])) p = i;
-      if (abs((int)sj->bend - pcm_bends[i]) < abs((int)sj->bend - pcm_bends[b])) b = i;
-    }
-    /* Default controls occupy the original table slots. */
-    unsigned grid = p * 3 + b;
-    variant = grid == 4 ? 0 : grid < 4 ? grid + 1 : grid;
-  }
-  unsigned slot = variant ? 127 + (variant - 1) * 72 + code - 128 : code - 128;
-  sj->pcm_sound = &sj->pcm_bank->sounds[slot];
-  sj->pcm_length = (uint64_t)sj->pcm_sound->length * duration / 1000;
-  if (!sj->pcm_length) sj->pcm_length = 1;
-  sj->pcm_stretch = sj->pcm_length != sj->pcm_sound->length;
-  sj->pcm_step = ((uint64_t)sj->pcm_sound->length * PCM_HOP << 16) / sj->pcm_length;
-  sj->pcm_tick = sj->pcm_grain = sj->pcm_previous = sj->pcm_analysis = 0;
-  sj->pcm_position = 0;
-  sj->pcm_pause = 0;
-  sj->pcm_gain = ratio(sj->volume_scale, volume_gain(SJ_DEFAULT_VOLUME));
-  sj->pcm_from = sj->pcm_last;
-  sj->pcm_fade = 0;
-  sj->sounding = true;
-}
-
-sjfp_pcm_bank* sjfp_new_pcm_bank(void) {
-  return sjfp_new_pcm_bank_progress(NULL, NULL);
-}
-
-sjfp_pcm_bank* sjfp_new_pcm_bank_progress(sjfp_pcm_progress progress, void* context) {
-  sjfp_pcm_bank* bank = calloc(1, sizeof *bank);
-  sj_chip* source = sj_new();
-  if (!bank || !source) {
-    sjfp_free_pcm_bank(bank);
-    sj_free(source);
-    return NULL;
-  }
-  bank->bytes = sizeof *bank;
-  if (progress) progress(context, 0, PCM_SOUNDS);
-  for (unsigned slot = 0; slot < PCM_SOUNDS; ++slot) {
-    unsigned variant = slot < 127 ? 0 : 1 + (slot - 127) / 72;
-    unsigned code = slot < 127 ? slot + 128 : 128 + (slot - 127) % 72;
-    sj_power_on(source);
-    if (variant) {
-      unsigned grid = variant <= 4 ? variant - 1 : variant;
-      source->pitch = pcm_pitches[grid / 3];
-      source->bend = pcm_bends[grid % 3];
-    }
-    if (!sj_write_byte(source, (uint8_t)code)) goto failed;
-    next_command(source);
-    pcm_sound* sound = &bank->sounds[slot];
-    sound->length = source->total;
-    if (!sound->length) goto failed;
-    int32_t* raw = malloc(sound->length * sizeof *raw);
-    if (!raw) goto failed;
-    uint32_t peak = 0;
-    for (uint32_t i = 0; i < sound->length; ++i) {
-      raw[i] = synth_tick(source);
-      uint32_t magnitude = raw[i] < 0 ? (uint32_t)(-(int64_t)raw[i]) : (uint32_t)raw[i];
-      if (magnitude > peak) peak = magnitude;
-    }
-    while (peak > 32767) { ++sound->shift; peak >>= 1; }
-    sound->samples = malloc(sound->length * sizeof *sound->samples);
-    if (!sound->samples) { free(raw); goto failed; }
-    for (uint32_t i = 0; i < sound->length; ++i)
-      sound->samples[i] = (int16_t)(raw[i] / (1 << sound->shift));
-    bank->bytes += sound->length * sizeof *sound->samples;
-    free(raw);
-    if (progress) progress(context, slot + 1, PCM_SOUNDS);
-  }
-  sj_free(source);
-  return bank;
-failed:
-  sj_free(source);
-  sjfp_free_pcm_bank(bank);
-  return NULL;
-}
-
-void sjfp_free_pcm_bank(sjfp_pcm_bank* bank) {
-  if (!bank) return;
-  for (unsigned i = 0; i < PCM_SOUNDS; ++i) free(bank->sounds[i].samples);
-  free(bank);
-}
-
-size_t sjfp_pcm_bank_bytes(const sjfp_pcm_bank* bank) { return bank ? bank->bytes : 0; }
-
-void sjfp_set_pcm_bank(sj_chip* sj, const sjfp_pcm_bank* bank) { sj->pcm_bank = bank; }
 
 static unsigned rom_address(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
 
@@ -2316,17 +2100,13 @@ static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
   if (p[0] != 0x2c || p[1] != 0xf4 || p[2] != 0x1f || p[3] != 0x4c) {
     if (rom_extract_ruby(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    if (SJFP_ENABLE_WIZARD_ROM &&
-        rom_extract_frantic(image, size, bank, layout, result)) return true;
+    if (rom_extract_frantic(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    if (SJFP_ENABLE_WIZARD_ROM &&
-        rom_extract_stratovox(image, size, bank, layout, result)) return true;
+    if (rom_extract_stratovox(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    if (SJFP_ENABLE_WIZARD_ROM &&
-        rom_extract_stratogems(image, size, bank, layout, result)) return true;
+    if (rom_extract_stratogems(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    return SJFP_ENABLE_WIZARD_ROM &&
-           rom_extract_wizard(image, size, bank, layout, result);
+    return rom_extract_wizard(image, size, bank, layout, result);
   }
   unsigned entry = rom_address(p + 4);
   if (entry < 0xd000 || entry > 0xdf00) return false;
@@ -2384,7 +2164,7 @@ static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
 
 sjfp_rom_bank* sjfp_new_rom_bank_bounded(const uint8_t* image, size_t size,
                                        enum sjfp_rom_result* result,
-                                       sjfp_pcm_progress progress, void* context,
+                                       sjfp_cache_progress progress, void* context,
                                        sjfp_rom_abort abort, void* abort_context) {
   rom_limits limits = {abort, abort_context, false};
   *result = SJFP_ROM_NOMEM;
@@ -2484,7 +2264,7 @@ failed:
 
 sjfp_rom_bank* sjfp_new_rom_bank(const uint8_t* image, size_t size,
                                enum sjfp_rom_result* result,
-                               sjfp_pcm_progress progress, void* context) {
+                               sjfp_cache_progress progress, void* context) {
   return sjfp_new_rom_bank_bounded(image, size, result, progress, context, NULL, NULL);
 }
 
@@ -2564,119 +2344,6 @@ static bool rom_disk_write_samples(rom_disk_stream* stream, const pcm_sound* sou
   return true;
 }
 
-enum { PCM_DISK_VERSION = 1, PCM_DISK_HEADER = 32, PCM_DISK_SOUND = 8,
-       PCM_DISK_LIMIT = 2 * 1024 * 1024 };
-static const uint8_t pcm_disk_magic[8] = {'S', 'J', 'A', 'V', 'P', 'C', 'M', 'C'};
-
-static sjfp_pcm_bank* pcm_load_bank(FILE* file, enum sjfp_rom_result* result,
-                                   sjfp_pcm_progress progress, void* context,
-                                   rom_disk_workspace* workspace) {
-  uint8_t* header = workspace->header;
-  *result = SJFP_ROM_INVALID_CACHE;
-  if (fread(header, 1, PCM_DISK_HEADER, file) != PCM_DISK_HEADER) {
-    if (ferror(file)) *result = SJFP_ROM_IO;
-    return NULL;
-  }
-  uint32_t payload = rom_get32(header + 24);
-  if (memcmp(header, pcm_disk_magic, 8) || rom_get32(header + 8) != PCM_DISK_VERSION ||
-      rom_get32(header + 12) != CHIP_RATE || rom_get16(header + 16) != PCM_SOUNDS ||
-      rom_get16(header + 18) != PCM_VARIANTS || rom_get32(header + 20) != PCM_HOP ||
-      payload < PCM_SOUNDS * (PCM_DISK_SOUND + 2) || payload > PCM_DISK_LIMIT) return NULL;
-  *result = SJFP_ROM_NOMEM;
-  sjfp_pcm_bank* bank = calloc(1, sizeof *bank);
-  if (!bank) return NULL;
-  bank->bytes = sizeof *bank;
-  rom_disk_stream stream = {file, rom_disk_hash(2166136261u, header, 28), payload};
-  if (progress) progress(context, 0, PCM_SOUNDS);
-  for (unsigned s = 0; s < PCM_SOUNDS; ++s) {
-    pcm_sound* sound = &bank->sounds[s];
-    uint8_t* data = workspace->word;
-    if (!rom_disk_read(&stream, data, PCM_DISK_SOUND)) goto invalid;
-    sound->length = rom_get32(data);
-    sound->shift = rom_get32(data + 4);
-    if (!sound->length || sound->length > CHIP_RATE * 4 || sound->shift > 17) goto invalid;
-    size_t bytes = sound->length * sizeof *sound->samples;
-    if (bytes > stream.remaining || bank->bytes + bytes > PCM_DISK_LIMIT) goto invalid;
-    sound->samples = malloc(bytes);
-    if (!sound->samples) goto no_memory;
-    bank->bytes += bytes;
-    if (!rom_disk_read_samples(&stream, sound, workspace)) goto invalid;
-    if (progress && s + 1 < PCM_SOUNDS) progress(context, s + 1, PCM_SOUNDS);
-  }
-  if (stream.remaining || stream.hash != rom_get32(header + 28) ||
-      fgetc(file) != EOF || ferror(file)) goto invalid;
-  *result = SJFP_ROM_OK;
-  if (progress) progress(context, PCM_SOUNDS, PCM_SOUNDS);
-  return bank;
-invalid:
-  *result = ferror(file) ? SJFP_ROM_IO : SJFP_ROM_INVALID_CACHE;
-no_memory:
-  sjfp_free_pcm_bank(bank);
-  return NULL;
-}
-
-static bool pcm_save_bank(FILE* file, const sjfp_pcm_bank* bank,
-                          sjfp_pcm_progress progress, void* context,
-                          rom_disk_workspace* workspace) {
-  if (!bank || bank->bytes > PCM_DISK_LIMIT) { errno = EINVAL; return false; }
-  uint32_t payload = 0;
-  for (unsigned s = 0; s < PCM_SOUNDS; ++s) {
-    const pcm_sound* sound = &bank->sounds[s];
-    if (!sound->samples || !sound->length || sound->length > CHIP_RATE * 4 ||
-        sound->shift > 17) { errno = EINVAL; return false; }
-    payload += PCM_DISK_SOUND + 2 * sound->length;
-  }
-  if (payload > PCM_DISK_LIMIT) { errno = EINVAL; return false; }
-  uint8_t* header = workspace->header;
-  memset(header, 0, PCM_DISK_HEADER);
-  memcpy(header, pcm_disk_magic, 8);
-  rom_put32(header + 8, PCM_DISK_VERSION);
-  rom_put32(header + 12, CHIP_RATE);
-  rom_put16(header + 16, PCM_SOUNDS);
-  rom_put16(header + 18, PCM_VARIANTS);
-  rom_put32(header + 20, PCM_HOP);
-  rom_put32(header + 24, payload);
-  if (fwrite(header, 1, PCM_DISK_HEADER, file) != PCM_DISK_HEADER) goto io_error;
-  rom_disk_stream stream = {file, rom_disk_hash(2166136261u, header, 28), payload};
-  if (progress) progress(context, 0, PCM_SOUNDS);
-  for (unsigned s = 0; s < PCM_SOUNDS; ++s) {
-    const pcm_sound* sound = &bank->sounds[s];
-    uint8_t* data = workspace->word;
-    rom_put32(data, sound->length);
-    rom_put32(data + 4, sound->shift);
-    if (!rom_disk_write(&stream, data, PCM_DISK_SOUND) ||
-        !rom_disk_write_samples(&stream, sound, workspace)) goto io_error;
-    if (progress && s + 1 < PCM_SOUNDS) progress(context, s + 1, PCM_SOUNDS);
-  }
-  if (stream.remaining) { errno = EINVAL; return false; }
-  rom_put32(header, stream.hash);
-  if (fseek(file, 28, SEEK_SET) || fwrite(header, 1, 4, file) != 4 ||
-      fseek(file, 0, SEEK_END) || fflush(file)) goto io_error;
-  if (progress) progress(context, PCM_SOUNDS, PCM_SOUNDS);
-  return true;
-io_error:
-  if (!errno) errno = EIO;
-  return false;
-}
-
-sjfp_pcm_bank* sjfp_load_pcm_bank(FILE* file, enum sjfp_rom_result* result,
-                                sjfp_pcm_progress progress, void* context) {
-  rom_disk_workspace* workspace = malloc(sizeof *workspace);
-  if (!workspace) { *result = SJFP_ROM_NOMEM; return NULL; }
-  sjfp_pcm_bank* bank = pcm_load_bank(file, result, progress, context, workspace);
-  free(workspace);
-  return bank;
-}
-
-bool sjfp_save_pcm_bank(FILE* file, const sjfp_pcm_bank* bank,
-                       sjfp_pcm_progress progress, void* context) {
-  rom_disk_workspace* workspace = malloc(sizeof *workspace);
-  if (!workspace) { errno = ENOMEM; return false; }
-  bool saved = pcm_save_bank(file, bank, progress, context, workspace);
-  free(workspace);
-  return saved;
-}
-
 static void rom_pack_controls(uint8_t* data, const sj_controls* controls) {
   data[0] = controls->volume;
   data[1] = controls->speed;
@@ -2733,7 +2400,7 @@ static bool rom_disk_word_valid(const rom_word* word, unsigned index, unsigned w
 
 static sjfp_rom_bank* rom_load_bank(FILE* file, const char* md5,
                                    enum sjfp_rom_result* result,
-                                   sjfp_pcm_progress progress, void* context,
+                                   sjfp_cache_progress progress, void* context,
                                    rom_disk_workspace* workspace) {
   uint8_t* header = workspace->header;
   *result = SJFP_ROM_INVALID_CACHE;
@@ -2750,10 +2417,6 @@ static sjfp_rom_bank* rom_load_bank(FILE* file, const char* md5,
       flags > 1 || !count || count > capacity ||
       capacity != (flags ? ROM_VARIANTS : ROM_WORDS) ||
       payload < count * ROM_DISK_WORD || payload > (flags ? 6u : 2u) * 1024 * 1024) return NULL;
-  if (flags && !SJFP_ENABLE_WIZARD_ROM) {
-    *result = SJFP_ROM_UNSUPPORTED;
-    return NULL;
-  }
   *result = SJFP_ROM_NOMEM;
   sjfp_rom_bank* bank = calloc(1, sizeof *bank);
   if (!bank) return NULL;
@@ -2808,7 +2471,7 @@ no_memory:
 }
 
 static bool rom_save_bank(FILE* file, const sjfp_rom_bank* bank, const char* md5,
-                          sjfp_pcm_progress progress, void* context,
+                          sjfp_cache_progress progress, void* context,
                           rom_disk_workspace* workspace) {
   if (!md5 || strlen(md5) != 32 || !bank || !bank->count) { errno = EINVAL; return false; }
   uint32_t payload = 0;
@@ -2866,7 +2529,7 @@ io_error:
 
 sjfp_rom_bank* sjfp_load_rom_bank(FILE* file, const char* md5,
                                 enum sjfp_rom_result* result,
-                                sjfp_pcm_progress progress, void* context) {
+                                sjfp_cache_progress progress, void* context) {
   rom_disk_workspace* workspace = malloc(sizeof *workspace);
   if (!workspace) { *result = SJFP_ROM_NOMEM; return NULL; }
   sjfp_rom_bank* bank = rom_load_bank(file, md5, result, progress, context, workspace);
@@ -2875,7 +2538,7 @@ sjfp_rom_bank* sjfp_load_rom_bank(FILE* file, const char* md5,
 }
 
 bool sjfp_save_rom_bank(FILE* file, const sjfp_rom_bank* bank, const char* md5,
-                       sjfp_pcm_progress progress, void* context) {
+                       sjfp_cache_progress progress, void* context) {
   rom_disk_workspace* workspace = malloc(sizeof *workspace);
   if (!workspace) { errno = ENOMEM; return false; }
   bool saved = rom_save_bank(file, bank, md5, progress, context, workspace);
@@ -2975,7 +2638,6 @@ bool sj_render_q15(sj_chip *sj, int32_t *buf, size_t n) {
       sj->ptick = 0;
       sj->vstarted = false;
       sj->vcount = 0;
-      sj->pcm_last = 0;
     }
     sj->outpos = phase % rate;
     if (n) memset(buf, 0, n * sizeof *buf);

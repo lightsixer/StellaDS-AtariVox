@@ -313,209 +313,6 @@ static void test_sample_rate(uint32_t rate)
   sj_free(original);
 }
 
-static unsigned pcm_progress_count;
-static void test_pcm_progress(void* context, unsigned completed, unsigned total)
-{
-  assert(context == &pcm_progress_count);
-  assert(total == PCM_SOUNDS);
-  assert(completed == pcm_progress_count++);
-}
-
-static sjfp_pcm_bank* test_pcm_disk_bank(sjfp_pcm_bank* original)
-{
-  FILE* file = tmpfile();
-  pcm_progress_count = 0;
-  assert(file && sjfp_save_pcm_bank(file, original, test_pcm_progress, &pcm_progress_count));
-  assert(pcm_progress_count == PCM_SOUNDS + 1);
-  long size = ftell(file);
-  rewind(file);
-  pcm_progress_count = 0;
-  enum sjfp_rom_result result;
-  sjfp_pcm_bank* loaded = sjfp_load_pcm_bank(file, &result, test_pcm_progress, &pcm_progress_count);
-  assert(loaded && result == SJFP_ROM_OK && pcm_progress_count == PCM_SOUNDS + 1);
-  assert(loaded->bytes == original->bytes);
-  for (unsigned s = 0; s < PCM_SOUNDS; ++s) {
-    const pcm_sound *a = &original->sounds[s], *b = &loaded->sounds[s];
-    assert(a->length == b->length && a->shift == b->shift &&
-           !memcmp(a->samples, b->samples, a->length * sizeof *a->samples));
-  }
-  uint8_t* bytes = malloc(size + 1);
-  assert(bytes);
-  rewind(file);
-  assert(fread(bytes, 1, size, file) == (size_t)size);
-  bytes[size] = 0;
-  const unsigned offsets[] = {8, 12, 16, 24, PCM_DISK_HEADER,
-                             PCM_DISK_HEADER + 4, PCM_DISK_HEADER + PCM_DISK_SOUND};
-  for (unsigned c = 0; c < 10; ++c) {
-    FILE* bad = tmpfile();
-    assert(bad);
-    if (c < 7) bytes[offsets[c]] ^= 128;
-    if (c == 9) {
-      rom_put32(bytes + PCM_DISK_HEADER + 4, 17);
-      rom_put16(bytes + PCM_DISK_HEADER + PCM_DISK_SOUND, 32767);
-      uint32_t hash = rom_disk_hash(2166136261u, bytes, 28);
-      hash = rom_disk_hash(hash, bytes + PCM_DISK_HEADER, size - PCM_DISK_HEADER);
-      rom_put32(bytes + 28, hash);
-    }
-    size_t length = c == 7 ? size - 1 : c == 8 ? size + 1 : size;
-    assert(fwrite(bytes, 1, length, bad) == length);
-    rewind(bad);
-    assert(!sjfp_load_pcm_bank(bad, &result, NULL, NULL));
-    assert(result == SJFP_ROM_INVALID_CACHE && fclose(bad) == 0);
-    if (c < 7) bytes[offsets[c]] ^= 128;
-  }
-  free(bytes);
-  assert(fclose(file) == 0);
-  sjfp_free_pcm_bank(original);
-  return loaded;
-}
-
-static void test_pcm_mode(void)
-{
-  sjfp_pcm_bank* bank = sjfp_new_pcm_bank_progress(test_pcm_progress, &pcm_progress_count);
-  assert(bank);
-  assert(pcm_progress_count == PCM_SOUNDS + 1);
-  printf("PCM bank: %zu bytes\n", sjfp_pcm_bank_bytes(bank));
-  bank = test_pcm_disk_bank(bank);
-  sj_chip* source = sj_new();
-  sj_chip* cached = sj_new();
-  assert(source && cached);
-  for (unsigned slot = 0; slot < PCM_SOUNDS; ++slot) {
-    unsigned variant = slot < 127 ? 0 : 1 + (slot - 127) / 72;
-    unsigned code = slot < 127 ? slot + 128 : 128 + (slot - 127) % 72;
-    sj_power_on(source);
-    if (variant) {
-      unsigned grid = variant <= 4 ? variant - 1 : variant;
-      source->pitch = pcm_pitches[grid / 3];
-      source->bend = pcm_bends[grid % 3];
-    }
-    assert(sj_write_byte(source, code));
-    next_command(source);
-    const pcm_sound* sound = &bank->sounds[slot];
-    assert(sound->length == (unsigned)source->total);
-    for (unsigned i = 0; i < sound->length; ++i) {
-      int32_t expected = synth_tick(source);
-      int32_t actual = sound->samples[i] * (1 << sound->shift);
-      assert(llabs((int64_t)actual - expected) < (1 << sound->shift));
-    }
-    assert(!source->sounding && !sj_buffered(source));
-
-    sj_power_on(cached);
-    sjfp_set_pcm_bank(cached, bank);
-    assert(sj_write(cached, 22, source->pitch));
-    assert(sj_write(cached, 23, source->bend));
-    assert(sj_write_byte(cached, code));
-    for (unsigned i = 0; i < sound->length; ++i) {
-      int32_t expected = sound->samples[i] * (1 << sound->shift);
-      if (i < 32) expected = (int64_t)expected * (i + 1) / 32;
-      assert(synth_tick(cached) == expected);
-      if (i + 1 < sound->length) assert(sj_buffered(cached) == 1);
-    }
-    assert(!sj_buffered(cached));
-  }
-
-  sj_power_on(cached);
-  sjfp_set_pcm_bank(cached, bank);
-  assert(sj_write(cached, 26, 3));
-  assert(sj_write_byte(cached, 128));
-  const unsigned duration = bank->sounds[0].length;
-  for (unsigned i = 0; i < duration * 3; ++i) {
-    synth_tick(cached);
-    if (i + 1 < duration * 3) assert(sj_buffered(cached) == 1);
-  }
-  assert(!sj_buffered(cached));
-  assert(sj_write(cached, 30, 10));
-  for (int i = 0; i < ticks(100); ++i) synth_tick(cached);
-  assert(!sj_buffered(cached));
-
-  assert(sj_write_byte(cached, 128));
-  synth_tick(cached);
-  uint64_t position = cached->pcm_position;
-  assert(sj_write_byte(cached, 200));
-  const uint8_t hold[] = {'\\', '0', 'S'};
-  for (unsigned i = 0; i < sizeof hold; ++i) assert(sj_write_byte(cached, hold[i]));
-  while (cached->sounding) synth_tick(cached);
-  assert(sj_buffered(cached) == 1);
-  assert(synth_tick(cached) == 0);
-  assert(sj_write_byte(cached, 'T'));
-  synth_tick(cached);
-  assert(cached->sounding && cached->pcm_position == position);
-  assert(sj_write_byte(cached, 'W'));
-  assert(!cached->pcm_bank && !sj_buffered(cached));
-  sjfp_set_pcm_bank(cached, bank);
-  assert(sj_write(cached, 20, 0));
-  assert(sj_write(cached, 22, 176));
-  assert(sj_write_byte(cached, 128));
-  assert(synth_tick(cached) == 0);
-  assert(cached->pcm_sound == &bank->sounds[127 + 6 * 72]);
-  assert(!cached->pcm_stretch);
-  sj_power_on(cached);
-  sjfp_set_pcm_bank(cached, bank);
-  assert(sj_write(cached, 21, 0));
-  assert(sj_write(cached, 22, 1));
-  assert(sj_write_byte(cached, 128));
-  synth_tick(cached);
-  assert(cached->pcm_stretch && cached->pcm_length > cached->pcm_sound->length);
-  sj_power_on(cached);
-  sjfp_set_pcm_bank(cached, bank);
-  assert(sj_write(cached, 21, 127));
-  assert(sj_write(cached, 22, 255));
-  assert(sj_write_byte(cached, 128));
-  synth_tick(cached);
-  assert(cached->pcm_stretch && cached->pcm_length < cached->pcm_sound->length);
-  for (unsigned code = 128; code <= 254; ++code) {
-    for (unsigned speed = 0; speed <= 127; speed += 127) {
-      sj_power_on(cached);
-      sjfp_set_pcm_bank(cached, bank);
-      assert(sj_write(cached, 21, speed));
-      assert(sj_write_byte(cached, code));
-      int32_t sample = synth_tick(cached);
-      const pcm_sound* sound = &bank->sounds[code - 128];
-      assert(cached->pcm_sound == sound);
-      unsigned length = cached->pcm_length;
-      for (unsigned i = 0; i < length; ++i) {
-        if (i) sample = synth_tick(cached);
-        /* Speed changes duration, not the initial waveform's sample rate. */
-        if (i < PCM_HOP && i < sound->length) {
-          int32_t expected = sound->samples[i] * (1 << sound->shift);
-          if (i < 32) expected = (int64_t)expected * (i + 1) / 32;
-          assert(sample == expected);
-        }
-        if (i + 1 < length) assert(sj_buffered(cached) == 1);
-      }
-      assert(!sj_buffered(cached));
-    }
-  }
-  /* A periodic source must retain its period throughout stretching, not just
-   * during the initial grain. */
-  int16_t periodic[2048];
-  for (unsigned i = 0; i < 2048; ++i)
-    periodic[i] = ((int)(i % 64 < 32 ? i % 64 : 64 - i % 64) - 16) * 256;
-  pcm_sound original = bank->sounds[72];
-  pcm_sound tone = {periodic, 2048, 0};
-  bank->sounds[72] = tone;
-  const unsigned speeds[] = {81, 127};
-  for (unsigned s = 0; s < 2; ++s) {
-    sj_power_on(cached);
-    sjfp_set_pcm_bank(cached, bank);
-    assert(sj_write(cached, 21, speeds[s]));
-    assert(sj_write_byte(cached, 200));
-    synth_tick(cached);
-    unsigned length = cached->pcm_length;
-    for (unsigned i = 1; i < length; ++i) {
-      int32_t sample = synth_tick(cached);
-      if (i >= 32 && i + 512 < length) {
-        assert(sample == periodic[i % 64]);
-      }
-    }
-    assert(!sj_buffered(cached));
-  }
-  bank->sounds[72] = original;
-  sj_free(source);
-  sj_free(cached);
-  sjfp_free_pcm_bank(bank);
-}
-
 static unsigned rom_progress_count;
 static void test_rom_progress(void* context, unsigned completed, unsigned total)
 {
@@ -823,7 +620,7 @@ static void test_rom_control_scan(void)
   word.length = sizeof commands;
   sj_chip *fast = sj_new(), *full = sj_new();
   assert(fast && full);
-  sj_controls initial, first, end, expected_first, expected_end;
+  sj_controls initial, first, end, expected_first = {0}, expected_end = {0};
   sj_get_controls(full, &initial);
   bool sounds, seen = false;
   assert(rom_scan_word(fast, &word, &initial, &first, &end, &sounds));
@@ -935,14 +732,6 @@ static void test_wizard_mode(const char *path)
   assert(fgetc(input) == EOF);
   fclose(input);
   enum sjfp_rom_result result;
-#if !SJFP_ENABLE_WIZARD_ROM
-  rom_progress_count = 0;
-  assert(!sjfp_new_rom_bank(image, sizeof image, &result,
-                            test_wizard_progress, &rom_progress_count));
-  assert(result == SJFP_ROM_UNSUPPORTED && !rom_progress_count);
-  puts("Wizard ROM cache quarantine: no preparation, explicit unsupported result");
-  return;
-#endif
   uint8_t pointer = image[0x6173];
   image[0x6173] = 0;
   assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
@@ -1086,11 +875,6 @@ static void test_stratogems_mode(const char *path)
   assert(input && fread(image, 1, sizeof image, input) == sizeof image);
   assert(fgetc(input) == EOF && fclose(input) == 0);
   enum sjfp_rom_result result;
-#if !SJFP_ENABLE_WIZARD_ROM
-  assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
-  assert(result == SJFP_ROM_UNSUPPORTED);
-  return;
-#endif
   sjfp_rom_bank extracted = {0};
   rom_layout layout = {0};
   assert(rom_extract(image, sizeof image, &extracted, &layout, &result));
@@ -1184,11 +968,6 @@ static void test_frantic_mode(const char *path)
   assert(input && fread(image, 1, sizeof image, input) == sizeof image);
   assert(fgetc(input) == EOF && fclose(input) == 0);
   enum sjfp_rom_result result;
-#if !SJFP_ENABLE_WIZARD_ROM
-  assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
-  assert(result == SJFP_ROM_UNSUPPORTED);
-  return;
-#endif
   sjfp_rom_bank extracted = {0};
   rom_layout layout = {0};
   assert(rom_extract(image, sizeof image, &extracted, &layout, &result));
@@ -1289,14 +1068,6 @@ static void test_stratovox_mode(const char *path)
   assert(input && fread(image, 1, sizeof image, input) == sizeof image);
   assert(fgetc(input) == EOF && fclose(input) == 0);
   enum sjfp_rom_result result;
-#if !SJFP_ENABLE_WIZARD_ROM
-  rom_progress_count = 0;
-  assert(!sjfp_new_rom_bank(image, sizeof image, &result,
-                            test_wizard_progress, &rom_progress_count));
-  assert(result == SJFP_ROM_UNSUPPORTED && !rom_progress_count);
-  puts("Stratovox ROM cache quarantine: no preparation, explicit unsupported result");
-  return;
-#endif
   sjfp_rom_bank extracted = {0};
   rom_layout layout = {0};
   assert(rom_extract(image, sizeof image, &extracted, &layout, &result));
@@ -1403,7 +1174,6 @@ int main(int argc, char** argv)
     test_sample_rate(rates[i]);
     test_settled_silence(rates[i]);
   }
-  test_pcm_mode();
   test_rom_control_scan();
   test_rom_preparation_budget();
   test_rom_mode(argc >= 2 ? argv[1] : NULL);

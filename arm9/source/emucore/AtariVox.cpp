@@ -6,10 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <string>
-
-#if SJFP_ENABLE_WIZARD_ROM
 #include <nds.h>
+#include <string>
 
 class ROMPrepareDeadline
 {
@@ -47,7 +45,6 @@ class ROMPrepareDeadline
     uint16_t myControl, myData, myLast;
     uint32_t myElapsed;
 };
-#endif
 
 AtariVox* gAtariVox = NULL;
 
@@ -74,9 +71,9 @@ static uInt32 synthesisRate(AtariVox::SampleRate rate)
 }
 
 AtariVox::AtariVox(Jack jack, const Event& event, uInt32 cpuRate, uInt32 sampleRate,
-                   Gain gain, SampleRate rate, SynthMode mode, sjfp_pcm_progress progress,
+                   Gain gain, SampleRate rate, sjfp_cache_progress progress,
                    const uInt8* image, uInt32 size, const char* cachePath, const char* md5)
-  : SaveKey(jack, event), myChip(sj_new()), myPCM(NULL), myROM(NULL), myROMWarned(false),
+  : SaveKey(jack, event), myChip(sj_new()), myROM(NULL), myROMWarned(false),
     myROMTimedOut(false), myCacheStorageError(false), mySerial(cpuRate),
     myCpuRate(cpuRate), mySampleRate(sampleRate), mySynthesisRate(synthesisRate(rate)),
     myRenderCycle(0), myCycleFraction(0), myResamplePhase(0), mySampleSum(0),
@@ -96,9 +93,8 @@ AtariVox::AtariVox(Jack jack, const Event& event, uInt32 cpuRate, uInt32 sampleR
     fprintf(stderr, "AtariVox: unable to allocate SpeakJet\n");
     abort();
   }
-  assert(static_cast<unsigned>(mode) < SynthCount);
-  if (mode != SynthFull)
-    prepareSpeechCache(mode, image, size, progress, cachePath, md5);
+  if (image || cachePath)
+    prepareSpeechCache(image, size, progress, cachePath, md5);
   configureSpeech();
   setGain(gain);
   gAtariVox = this;
@@ -114,12 +110,12 @@ void AtariVox::cacheStorageError(const char* operation, const char* path)
           operation, path, strerror(errno ? errno : EIO));
 }
 
-void AtariVox::prepareSpeechCache(SynthMode mode, const uInt8* image, uInt32 size,
-                                 sjfp_pcm_progress progress, const char* cachePath, const char* md5)
+void AtariVox::prepareSpeechCache(const uInt8* image, uInt32 size,
+                                 sjfp_cache_progress progress, const char* cachePath, const char* md5)
 {
   bool replaceInvalid = false;
   sjfp_rom_result result = SJFP_ROM_UNSUPPORTED;
-  if (cachePath && (!*cachePath || (mode == SynthROM && (!md5 || strlen(md5) != 32))))
+  if (cachePath && (!*cachePath || !md5 || strlen(md5) != 32))
   {
     errno = EINVAL;
     cacheStorageError("identify", cachePath);
@@ -131,11 +127,10 @@ void AtariVox::prepareSpeechCache(SynthMode mode, const uInt8* image, uInt32 siz
     if (file)
     {
       char loading[] = "Loading speech cache...";
-      if (mode == SynthPCM) myPCM = sjfp_load_pcm_bank(file, &result, progress, loading);
-      else myROM = sjfp_load_rom_bank(file, md5, &result, progress, loading);
+      myROM = sjfp_load_rom_bank(file, md5, &result, progress, loading);
       if (result == SJFP_ROM_IO) cacheStorageError("read", cachePath);
       if (fclose(file)) cacheStorageError("close", cachePath);
-      if (myPCM || myROM) return;
+      if (myROM) return;
       if (result == SJFP_ROM_NOMEM)
       {
         fprintf(stderr, "AtariVox: unable to allocate stored speech cache\n");
@@ -151,44 +146,27 @@ void AtariVox::prepareSpeechCache(SynthMode mode, const uInt8* image, uInt32 siz
     else if (errno != ENOENT) cacheStorageError("open", cachePath);
   }
   char building[] = "Building speech cache...";
-  if (mode == SynthPCM)
   {
-    myPCM = sjfp_new_pcm_bank_progress(progress, building);
-    if (!myPCM)
-    {
-      fprintf(stderr, "AtariVox: unable to pre-render speech tables\n");
-      abort();
-    }
+    ROMPrepareDeadline deadline;
+    myROM = sjfp_new_rom_bank_bounded(image, size, &result, progress, building,
+                                     ROMPrepareDeadline::expired, &deadline);
   }
-  else
+  myROMTimedOut = result == SJFP_ROM_TIMEOUT;
+  if (result == SJFP_ROM_NOMEM)
   {
-#if SJFP_ENABLE_WIZARD_ROM
-    {
-      ROMPrepareDeadline deadline;
-      myROM = sjfp_new_rom_bank_bounded(image, size, &result, progress, building,
-                                       ROMPrepareDeadline::expired, &deadline);
-    }
-#else
-    myROM = sjfp_new_rom_bank(image, size, &result, progress, building);
-#endif
-    myROMTimedOut = result == SJFP_ROM_TIMEOUT;
-    if (result == SJFP_ROM_NOMEM)
-    {
-      fprintf(stderr, "AtariVox: unable to allocate ROM speech cache\n");
-      abort();
-    }
-    if (myROMTimedOut)
-      fprintf(stderr, "AtariVox: ROM speech preparation exceeded 90 seconds; using FULL synthesis\n");
-    else if (!myROM)
-      fprintf(stderr, "AtariVox: unsupported ROM speech tables; using FULL synthesis\n");
+    fprintf(stderr, "AtariVox: unable to allocate ROM speech cache\n");
+    abort();
   }
-  if ((!myPCM && !myROM) || !cachePath) return;
+  if (myROMTimedOut)
+    fprintf(stderr, "AtariVox: ROM speech preparation exceeded 90 seconds; using FULL synthesis\n");
+  else if (!myROM)
+    fprintf(stderr, "AtariVox: unsupported ROM speech tables; using FULL synthesis\n");
+  if (!myROM || !cachePath) return;
 
   const std::string temporary = std::string(cachePath) + ".tmp";
   FILE* file = fopen(temporary.c_str(), "wb");
   if (!file) { cacheStorageError("create", temporary.c_str()); return; }
-  const bool written = mode == SynthPCM ? sjfp_save_pcm_bank(file, myPCM, progress, building) :
-      sjfp_save_rom_bank(file, myROM, md5, progress, building);
+  const bool written = sjfp_save_rom_bank(file, myROM, md5, progress, building);
   if (!written) cacheStorageError("write", temporary.c_str());
   const bool closed = fclose(file) == 0;
   if (!closed) cacheStorageError("close", temporary.c_str());
@@ -207,7 +185,6 @@ void AtariVox::prepareSpeechCache(SynthMode mode, const uInt8* image, uInt32 siz
 
 void AtariVox::configureSpeech()
 {
-  sjfp_set_pcm_bank(myChip, myPCM);
   sjfp_set_rom_bank(myChip, myROM);
   sj_set_output(myChip, SJ_OUTPUT_ATARIVOX);
   if (!sjfp_set_sample_rate(myChip, mySynthesisRate))
@@ -251,7 +228,6 @@ AtariVox::~AtariVox()
 #endif
   gAtariVox = NULL;
   sj_free(myChip);
-  sjfp_free_pcm_bank(myPCM);
   sjfp_free_rom_bank(myROM);
 }
 

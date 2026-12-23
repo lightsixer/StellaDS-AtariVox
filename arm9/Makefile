@@ -33,8 +33,6 @@ CFLAGS	:=	-Wall -g -Wno-dangling-pointer -O2 -march=armv5te -mtune=arm946e-s -fo
 CFLAGS	+=	$(INCLUDE) -DARM9
 ATARIVOX_PROFILE ?= 0
 CFLAGS  +=  -DATARIVOX_PROFILE=$(ATARIVOX_PROFILE)
-SJFP_ENABLE_WIZARD_ROM ?= 1
-CFLAGS  +=  -DSJFP_ENABLE_WIZARD_ROM=$(SJFP_ENABLE_WIZARD_ROM)
 CXXFLAGS	:=	$(CFLAGS) -fno-rtti -fno-exceptions
 
 ASFLAGS	:=	$(ARCH) -march=armv5te -mtune=arm946e-s

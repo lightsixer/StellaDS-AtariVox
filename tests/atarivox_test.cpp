@@ -1,14 +1,18 @@
 #include "AtariVox.hxx"
+#include "Cart.hxx"
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 #include <cstdlib>
 #include <cerrno>
 #include <unistd.h>
-#if SJFP_ENABLE_WIZARD_ROM
 #include <nds.h>
-#endif
+
+static_assert(sizeof(CartInfo) == 75 && offsetof(CartInfo, atariVoxGain) == 66 &&
+              offsetof(CartInfo, atariVoxRate) == 67 && offsetof(CartInfo, spare8_0) == 68 &&
+              offsetof(CartInfo, spare1_1) == 69, "Saved CartInfo layout must remain unchanged");
 
 class Event {};
 
@@ -81,13 +85,12 @@ static void sendByte(AtariVox& vox, uint32_t start, uint8_t byte)
 }
 
 static void checkRenderGaps(unsigned sampleRate,
-                            AtariVox::SynthMode synth = AtariVox::SynthFull,
                             AtariVox::SampleRate rate = AtariVox::Rate22050)
 {
   setTime(0);
   Event event;
-  AtariVox batched(Controller::Right, event, Cpu, sampleRate, AtariVox::Gain2x, rate, synth);
-  AtariVox incremental(Controller::Right, event, Cpu, sampleRate, AtariVox::Gain2x, rate, synth);
+  AtariVox batched(Controller::Right, event, Cpu, sampleRate, AtariVox::Gain2x, rate);
+  AtariVox incremental(Controller::Right, event, Cpu, sampleRate, AtariVox::Gain2x, rate);
   batched.advance();
   incremental.advance();
   sendByte(batched, 100, 128);
@@ -105,20 +108,16 @@ static void checkRenderGaps(unsigned sampleRate,
 }
 
 static void checkSerialPowerReset(AtariVox::Gain initialGain,
-                                 AtariVox::SampleRate mode, unsigned rate,
-                                 AtariVox::SynthMode synth = AtariVox::SynthFull)
+                                 AtariVox::SampleRate mode, unsigned rate)
 {
   setTime(0);
   Event event;
-  AtariVox vox(Controller::Right, event, Cpu, rate, initialGain, mode, synth);
-  AtariVox mixed(Controller::Right, event, Cpu, rate, initialGain, mode, synth);
+  AtariVox vox(Controller::Right, event, Cpu, rate, initialGain, mode);
+  AtariVox mixed(Controller::Right, event, Cpu, rate, initialGain, mode);
   vox.advance();
   mixed.advance();
   sj_chip* reference = sj_new();
   assert(reference);
-  sjfp_pcm_bank* bank = synth == AtariVox::SynthPCM ? sjfp_new_pcm_bank() : NULL;
-  assert(synth == AtariVox::SynthFull || bank);
-  sjfp_set_pcm_bank(reference, bank);
   sj_set_output(reference, SJ_OUTPUT_ATARIVOX);
   assert(sjfp_set_sample_rate(reference, rate));
   std::vector<int> expected;
@@ -148,7 +147,6 @@ static void checkSerialPowerReset(AtariVox::Gain initialGain,
     uint32_t completed = start + (static_cast<uint64_t>(Cpu) * 19 + 38399) / 38400;
     renderReference(completed);
     assert(sj_write_byte(reference, bytes[i]));
-    sjfp_set_pcm_bank(reference, bank);
     sj_set_output(reference, SJ_OUTPUT_ATARIVOX);
     assert(sjfp_set_sample_rate(reference, rate));
   }
@@ -184,15 +182,13 @@ static void checkSerialPowerReset(AtariVox::Gain initialGain,
   assert(heard);
   assert(vox.audioStats().clipped == sourceClips + mixClips);
   sj_free(reference);
-  sjfp_free_pcm_bank(bank);
 }
 
-static void checkPlaybackClocks(unsigned sampleRate, int skew, AtariVox::SampleRate mode,
-                                AtariVox::SynthMode synth = AtariVox::SynthFull)
+static void checkPlaybackClocks(unsigned sampleRate, int skew, AtariVox::SampleRate mode)
 {
   setTime(0);
   Event event;
-  AtariVox vox(Controller::Right, event, Cpu, sampleRate, AtariVox::Gain2x, mode, synth);
+  AtariVox vox(Controller::Right, event, Cpu, sampleRate, AtariVox::Gain2x, mode);
   vox.advance();
   unsigned phase = 0, phrases = 0;
   bool heard = false;
@@ -292,12 +288,11 @@ static void checkTiaGain()
   assert(vox.audioStats().clipped == 0);
 }
 
-static void checkRestoreReset(bool forward, bool serialLine, AtariVox::SampleRate mode,
-                              AtariVox::SynthMode synth = AtariVox::SynthFull)
+static void checkRestoreReset(bool forward, bool serialLine, AtariVox::SampleRate mode)
 {
   setTime(0);
   Event event;
-  AtariVox vox(Controller::Right, event, Cpu, 20933, AtariVox::Gain3x, mode, synth);
+  AtariVox vox(Controller::Right, event, Cpu, 20933, AtariVox::Gain3x, mode);
   vox.advance();
   sendByte(vox, 100, 128);
   setTime(Cpu / 20);
@@ -339,7 +334,7 @@ static void checkRestoreReset(bool forward, bool serialLine, AtariVox::SampleRat
   assert(vox.read(Controller::Two));
   assert(vox.mix(0) == 0);
 
-  AtariVox fresh(Controller::Right, event, Cpu, 20933, AtariVox::Gain3x, mode, synth);
+  AtariVox fresh(Controller::Right, event, Cpu, 20933, AtariVox::Gain3x, mode);
   fresh.advance();
   // A low restored data line is not itself a new start bit.
   setTime(bitCycle(restored, 1));
@@ -371,7 +366,6 @@ static void checkRestoreReset(bool forward, bool serialLine, AtariVox::SampleRat
   assert(heard);
 }
 
-#if SJFP_ENABLE_WIZARD_ROM
 static unsigned deadlineProgress;
 static bool deadlineBelowThreshold;
 static const unsigned DeadlineTicks = BUS_CLOCK * 90u / 1024u;
@@ -386,8 +380,6 @@ static void deadlineProgressCallback(void*, unsigned, unsigned)
   else if (deadlineProgress == DeadlineCallbacks + 1) increment = 1;
   TIMER3_DATA += increment;
 }
-#endif
-
 static const char* CacheMD5 = "0123456789abcdef0123456789abcdef";
 static unsigned cacheBuilds, cacheLoads;
 
@@ -407,7 +399,7 @@ static void checkDiskStartup(const std::vector<uint8_t>& image, const std::strin
   Event event;
   auto launch = [&](const uint8_t* rom, unsigned size, const char* md5, const std::string& name) {
     return new AtariVox(Controller::Right, event, Cpu, 20933, AtariVox::Gain2x,
-        AtariVox::Rate22050, AtariVox::SynthROM, cacheProgress, rom, size, name.c_str(), md5);
+        AtariVox::Rate22050, cacheProgress, rom, size, name.c_str(), md5);
   };
   cacheBuilds = cacheLoads = 0;
   AtariVox* vox = launch(image.data(), image.size(), CacheMD5, path);
@@ -438,66 +430,29 @@ static void checkDiskStartup(const std::vector<uint8_t>& image, const std::strin
 
   const std::string unsupported = path + ".unsupported";
   std::vector<uint8_t> invalid(32768);
+  cacheBuilds = cacheLoads = 0;
   vox = launch(invalid.data(), invalid.size(), CacheMD5, unsupported);
   assert(!vox->hasROMSpeech() && !vox->speechCacheStorageFailed());
+  assert(!cacheBuilds && !cacheLoads);
+  AtariVox realtime(Controller::Right, event, Cpu, 20933);
+  setTime(0);
+  vox->advance();
+  realtime.advance();
+  sendByte(*vox, 100, 128);
+  sendByte(realtime, 100, 128);
+  setTime(Cpu / 20);
+  vox->advance();
+  realtime.advance();
+  bool heard = false;
+  for (unsigned i = 0; i < 1000; ++i) {
+    const int sample = vox->mix(0);
+    assert(sample == realtime.mix(0));
+    if (sample) heard = true;
+  }
+  assert(heard);
   delete vox;
   assert(access(unsupported.c_str(), F_OK) == -1 && errno == ENOENT);
   assert(access((path + ".tmp").c_str(), F_OK) == -1 && errno == ENOENT);
-}
-
-static void checkPCMDiskStartup()
-{
-  char directory[] = "/tmp/stella-pcmcache-XXXXXX";
-  assert(mkdtemp(directory));
-  const std::string path = std::string(directory) + "/prerender.avcache";
-  Event event;
-  auto launch = [&](const std::string& name, AtariVox::SampleRate rate = AtariVox::Rate22050) {
-    return new AtariVox(Controller::Right, event, Cpu, 20933, AtariVox::Gain2x,
-        rate, AtariVox::SynthPCM, cacheProgress, NULL, 0, name.c_str());
-  };
-  auto samples = [&](AtariVox& vox) {
-    setTime(0);
-    vox.advance();
-    sendByte(vox, 100, 128);
-    setTime(Cpu / 20);
-    vox.advance();
-    std::vector<int> result;
-    for (unsigned i = 0; i < 1000; ++i) result.push_back(vox.mix(0));
-    return result;
-  };
-  cacheBuilds = cacheLoads = 0;
-  AtariVox* vox = launch(path);
-  assert(!vox->speechCacheStorageFailed() && cacheBuilds == 2 && !cacheLoads);
-  const std::vector<int> built = samples(*vox);
-  bool heard = false;
-  for (int sample : built) if (sample) heard = true;
-  assert(heard);
-  delete vox;
-
-  cacheBuilds = cacheLoads = 0;
-  vox = launch(path);
-  assert(!vox->speechCacheStorageFailed() && !cacheBuilds && cacheLoads == 1);
-  assert(samples(*vox) == built);
-  delete vox;
-
-  cacheBuilds = cacheLoads = 0;
-  vox = launch(path, AtariVox::Rate11025);
-  assert(!vox->speechCacheStorageFailed() && !cacheBuilds && cacheLoads == 1);
-  delete vox;
-
-  FILE* truncated = fopen(path.c_str(), "wb");
-  assert(truncated && fputs("broken", truncated) >= 0 && fclose(truncated) == 0);
-  cacheBuilds = cacheLoads = 0;
-  vox = launch(path);
-  assert(!vox->speechCacheStorageFailed() && cacheBuilds == 2);
-  assert(samples(*vox) == built);
-  delete vox;
-
-  vox = launch(path + "/missing.avcache");
-  assert(vox->speechCacheStorageFailed() && samples(*vox) == built);
-  delete vox;
-  assert(access((path + ".tmp").c_str(), F_OK) == -1 && errno == ENOENT);
-  assert(remove(path.c_str()) == 0 && rmdir(directory) == 0);
 }
 
 static void checkROMSpeech(const char* path, unsigned game = 0)
@@ -566,7 +521,6 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
     assert(phrase.size() == 42);
   }
   Event event;
-#if SJFP_ENABLE_WIZARD_ROM
   if (!wizard && !stratovox && !frantic && !stratogems) {
     for (bool below : {false, true}) {
       deadlineProgress = 0;
@@ -575,7 +529,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
       const uint16_t savedData = TIMER3_DATA, savedControl = TIMER3_CR;
 #endif
       AtariVox timedOut(Controller::Right, event, Cpu, 20933, AtariVox::Gain2x,
-          AtariVox::Rate22050, AtariVox::SynthROM, deadlineProgressCallback,
+          AtariVox::Rate22050, deadlineProgressCallback,
           image.data(), image.size());
       assert(!timedOut.hasROMSpeech() && timedOut.romSpeechTimedOut());
       assert(deadlineProgress == DeadlineCallbacks + below);
@@ -584,15 +538,11 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
 #endif
     }
   }
-#endif
   char directory[] = "/tmp/stella-avcache-XXXXXX";
-  std::string cachePath;
-  if (!(wizard || stratovox || frantic || stratogems) || SJFP_ENABLE_WIZARD_ROM) {
-    assert(mkdtemp(directory));
-    cachePath = std::string(directory) + "/game.bin.avcache";
-    checkDiskStartup(image, cachePath);
-    assert(remove(cachePath.c_str()) == 0);
-  }
+  assert(mkdtemp(directory));
+  const std::string cachePath = std::string(directory) + "/game.bin.avcache";
+  checkDiskStartup(image, cachePath);
+  assert(remove(cachePath.c_str()) == 0);
   bool firstLaunch = true;
   for (AtariVox::SampleRate rate : {AtariVox::Rate22050, AtariVox::Rate11025}) {
     setTime(0);
@@ -600,12 +550,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
     // The loud rubyQ phrase can legitimately clip at 2x gain.
     AtariVox vox(Controller::Right, event, Cpu, 20933,
         (ruby || stratovox || frantic || stratogems) ? AtariVox::Gain1x : AtariVox::Gain2x,
-        rate, AtariVox::SynthROM, cacheProgress, image.data(), image.size(),
-        cachePath.empty() ? NULL : cachePath.c_str(), CacheMD5);
-    if ((wizard || stratovox || frantic || stratogems) && !SJFP_ENABLE_WIZARD_ROM) {
-      assert(!vox.hasROMSpeech());
-      continue;
-    }
+        rate, cacheProgress, image.data(), image.size(), cachePath.c_str(), CacheMD5);
     assert(vox.hasROMSpeech());
     assert(cacheBuilds == (firstLaunch ? 2u : 0u) && cacheLoads == (firstLaunch ? 0u : 1u));
     firstLaunch = false;
@@ -646,21 +591,18 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
 #endif
     }
   }
-  if (!cachePath.empty()) {
-    assert(remove(cachePath.c_str()) == 0);
-    assert(rmdir(directory) == 0);
-  }
+  assert(remove(cachePath.c_str()) == 0);
+  assert(rmdir(directory) == 0);
 }
 
 int main(int argc, char** argv)
 {
   assert(argc <= 8);
-  checkPCMDiskStartup();
   {
     Event event;
     setTime(0);
     AtariVox unsupported(Controller::Right, event, Cpu, 20933, AtariVox::Gain2x,
-        AtariVox::Rate22050, AtariVox::SynthROM);
+        AtariVox::Rate22050);
     assert(!unsupported.hasROMSpeech());
   }
   for (unsigned byte = 0; byte < 256; ++byte)
@@ -738,17 +680,12 @@ int main(int argc, char** argv)
     }
     for (unsigned gain = 0; gain < AtariVox::GainCount; ++gain)
       checkSerialPowerReset(static_cast<AtariVox::Gain>(gain), selected, rates[mode]);
-    checkSerialPowerReset(AtariVox::Gain2x, selected, rates[mode], AtariVox::SynthPCM);
     for (bool forward : {false, true})
       for (bool line : {false, true})
         checkRestoreReset(forward, line, selected);
-    checkRestoreReset(false, false, selected, AtariVox::SynthPCM);
   }
   checkAudioRecovery();
   checkTiaGain();
-  checkRenderGaps(31400, AtariVox::SynthPCM, AtariVox::Rate11025);
-  checkPlaybackClocks(31400, 3, AtariVox::Rate11025, AtariVox::SynthPCM);
-  checkPlaybackClocks(10466, -3, AtariVox::Rate22050, AtariVox::SynthPCM);
   if (argc >= 2) checkROMSpeech(argv[1]);
   if (argc >= 3) checkROMSpeech(argv[2], 1);
   if (argc >= 4) checkROMSpeech(argv[3], 2);

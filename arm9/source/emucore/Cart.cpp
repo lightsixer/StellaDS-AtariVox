@@ -2420,7 +2420,7 @@ void SetOtherDatabaseFieldDefaults(void)
   myCartInfo.spare5_0 = 0;
   myCartInfo.atariVoxGain = 0;
   myCartInfo.atariVoxRate = 0;
-  myCartInfo.atariVoxSynth = AtariVox::SynthROM;
+  myCartInfo.spare8_0 = 0;
   myCartInfo.spare1_1 = 1;
   myCartInfo.spare2_1 = 1;
   myCartInfo.spare3_1 = 1;

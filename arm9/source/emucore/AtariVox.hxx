@@ -10,11 +10,9 @@ class AtariVox : public SaveKey
   public:
     enum Gain { Gain2x, Gain3x, Gain4x, GainHalf, Gain1x, Gain1Half, GainCount };
     enum SampleRate { Rate22050, Rate44100, Rate48000, Rate16000, Rate11025, RateCount };
-    enum SynthMode { SynthFull, SynthPCM, SynthROM, SynthCount };
-
     AtariVox(Jack jack, const Event& event, uInt32 cpuRate, uInt32 sampleRate,
-             Gain gain = Gain2x, SampleRate rate = Rate22050, SynthMode mode = SynthFull,
-             sjfp_pcm_progress progress = NULL, const uInt8* image = NULL, uInt32 size = 0,
+             Gain gain = Gain2x, SampleRate rate = Rate22050,
+             sjfp_cache_progress progress = NULL, const uInt8* image = NULL, uInt32 size = 0,
              const char* cachePath = NULL, const char* md5 = NULL);
     virtual ~AtariVox();
 
@@ -50,15 +48,14 @@ class AtariVox : public SaveKey
 
   private:
     void configureSpeech();
-    void prepareSpeechCache(SynthMode mode, const uInt8* image, uInt32 size,
-                            sjfp_pcm_progress progress, const char* cachePath, const char* md5);
+    void prepareSpeechCache(const uInt8* image, uInt32 size,
+                            sjfp_cache_progress progress, const char* cachePath, const char* md5);
     void cacheStorageError(const char* operation, const char* path);
     void advanceTo(uInt32 cycles, bool render);
     void renderTo(uInt32 cycles);
 
     static const unsigned AudioSize = 2048;
     sj_chip* myChip;
-    sjfp_pcm_bank* myPCM;
     sjfp_rom_bank* myROM;
     bool myROMWarned;
     bool myROMTimedOut;

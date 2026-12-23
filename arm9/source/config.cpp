@@ -175,11 +175,6 @@ void LoadConfig(void)
         myGlobalCartInfo = allConfigs.global;
     }
     
-    for (int slot = 0; slot < MAX_CONFIGS; ++slot)
-    {
-        allConfigs.cart[slot].atariVoxSynth = AtariVox::SynthROM;
-    }
-
     ApplyOptions(false);
 }
 

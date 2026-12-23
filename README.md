@@ -113,186 +113,33 @@ press the START button to save out your configuration after making changes:
 * ARM THUMB:       SAFE and Optimized are roughly the same - Optimized is preferred as is slightly faster and recommended for ARM-assisted games. Optimized-No-Collisions is generally fine for most of the new CDF/CDFJ/CDFJ+ games that don't need TIA hardware collision detection. One final experimental setting is to enable some level of frameskip for the really hard-hitting newest ARM games (e.g. Elevator Agent).
 * BUS Mode:        For the DSi and above, this will default to 'Accurate' and for the older DS hardware (or running in DS compatibility mode on an R4 cart) it will be set to 'Optimized' to gain speed. If you encounter a glitch with a game, try setting this to 'Accurate'.
 * RAM Clear:       Normally set to 'Random' but you can force the Atari VCS RAM to all zeros. A few games might care - but most won't.
-* AtariVox Gain:   `AVOX GAIN` on page 2 adjusts speech independently of TIA audio: 0.5x, 1x, 1.5x, 2x (default), 3x, or 4x. Changes apply when closing the menu, without reloading. Press START to save the gain for this game. Higher gains can clip; check the `C` counter if speech distorts.
+* AtariVox Gain:   `AVOX GAIN` on page 2 adjusts speech independently of TIA audio: 0.5x, 1x, 1.5x, 2x (default), 3x, or 4x. Changes apply when closing the menu, without reloading. Press START to save the gain for this game. Higher gains can clip.
 * AtariVox SR:     `AVOX SR` on page 2 selects SpeakJetfp's PCM rendering rate: 11.025, 16, 22.05 (default), 44.1, or 48 kHz. Save the setting and reload the game to apply it. Lower rates reduce output filtering and resampling work, not the chip's internal synthesis clock or speech speed.
-* AtariVox Synth:  Speech caching (`VOX CACHE`) is automatic when the AtariVox controller is enabled, including for previously saved configurations. There is no `AVOX SYNTH` menu setting. Recognized ROMs load or build their speech cache; unsupported ROMs use FULL synthesis. DSi mode is recommended for cached speech. The saved configuration layout and mode values are unchanged.
 
-The experimental pre-rendered implementation remains in the source but is not
-available from the menu. It uses 16-bit, 8,026 Hz standalone PCM tables for all
-72 allophones (nine pitch/bend variants each) and 55 effects (about 1.52 MiB).
-The shared bank is built once, saved to disk, and loaded on later launches;
-tables are freed when the game is unloaded.
+Speech caching is automatic when AtariVox is enabled. Recognized ROMs load or
+build a speech cache; other ROMs use real-time synthesis. Recognition follows
+speech-driver and data patterns, not filenames or checksums, so not every ROM
+variant is necessarily supported. Current drivers cover Gorf Arcade, Wizard of
+Wor Arcade, rubyQ, Stratovox, Frantic and StratO Gems Deluxe.
 
-Pre-rendered speech retains the existing serial parser, FIFO/READY behavior,
-SaveKey, output filtering, selected output rate and gain. Volume, pauses, repeats,
-hold/resume and resets are supported. Allophones select the nearest pre-rendered
-pitch (44, 88 or 176) and bend (0, 5 or 15), including exact default controls.
-Speed and fast/slow modifiers adjust duration independently using lightweight
-waveform-matched overlap-add, without lowering pitch or shifting formants through
-playback-rate changes. Extreme settings remain approximate; stress/relax and
-direct SCP oscillator tones are not reproduced.
-Short boundary fades reduce clicks but do not reproduce formant coarticulation;
-speech is deliberately more robotic. Effects use their default-pitch tables.
-There is no automatic fallback to full synthesis.
+Caches are stored as `/data/atarivox/<rom_file_name>.avcache`, including the ROM
+extension. Their contents are bound to the ROM image, so different images with
+the same filename cannot reuse the wrong cache. Missing or invalid caches are
+rebuilt for supported games. A completed cache is written to a temporary file
+and renamed; storage errors are reported and a completed in-memory cache remains
+usable. Cache generation stops after approximately 90 seconds and falls back to
+real-time synthesis. Unsupported games start without waiting for cache generation.
+Output rate and gain changes do not require rebuilding a cache.
 
-`PRE-RENDERED` creates `/data/atarivox` as needed and uses the shared file
-`/data/atarivox/prerender.avcache`, independent of the selected ROM.
-A valid file displays `Loading speech cache...` and loads without synthesizing
-allophones. Missing, outdated or corrupt files display `Building speech cache...`;
-the completed bank is saved through a closed `.tmp` file and then renamed.
-Changing speech gain or output rate does not invalidate the bank.
-Its separate packed little-endian format has a 32-byte header recording magic,
-version, native rate, table/grid sizes, payload length and checksum. Each table
-stores its sample count, scale shift and signed 16-bit PCM. Loading checks
-lengths, scale, memory bounds, checksum and exact EOF; synthesis/table changes
-require a format-version bump.
-Storage failures display `CACHE STORAGE ERROR` but retain a usable in-memory
-bank. Transfer buffers are heap-backed, and both cache modes use the guarded
-32 KiB main-RAM game-loading stack and post-I/O audio reinitialization.
-Disk caching speeds startup, not playback, and still requires roughly 1.5 MiB
-of free RAM for the bank; it does not guarantee that every DS-Lite setup fits it.
+Speech caching consumes additional memory. Wizard of Wor can require roughly
+4.5 MiB for its bank; DSi mode is recommended. Cached speech can differ slightly
+in timing and transitions from real-time synthesis. Unexpected commands also
+fall back to real-time synthesis.
 
-`VOX CACHE` creates `/data/atarivox` as needed and first looks for
-`/data/atarivox/<rom_file_name>.avcache`. The ROM filename includes its extension:
-`Gorf.bin` uses `Gorf.bin.avcache`, whether launched through the file browser or
-directly through TWiLight Menu++. A valid file displays `Loading speech cache...` and
-loads the complete word bank without probing the speech driver or synthesizing.
-Changing the AtariVox output rate or gain does not invalidate this native-rate bank.
+See [ATARIVOX.md](ATARIVOX.md) for driver recognition, cache format, and
+developer profiling details.
 
-If the file is missing, outdated, corrupt, or belongs to a different ROM image,
-the emulator displays `Building speech cache...`, validates the ROM's Gorf,
-Wizard of Wor, rubyQ, Stratovox, Frantic, or StratO Gems speech driver, and renders its speech with
-FULL synthesis. Before starting the game it writes the bank to a temporary file,
-closes it, and publishes the `.avcache` file. Interrupted writes are not loaded
-as completed caches. Directory/read/write failures are logged and display
-`CACHE STORAGE ERROR`; a completed in-memory bank remains usable, but may need
-to be built again next time.
-
-The disk format is versioned and explicitly little-endian, with no pointers,
-compiler padding, or native C/C++ structures. Its 64-byte header records magic,
-format/synthesis version, native sample rate, ROM MD5, word count/capacity, mode,
-payload size, and an FNV-1a integrity checksum covering the header and payload.
-Each word has 58 bytes of command/control metadata, nine bytes per segment,
-and signed 16-bit PCM. Loading checks sizes, controls, segment ranges, PCM scale,
-checksum and exact EOF before attaching the bank. Format version changes
-invalidate old files when synthesis or matching semantics change.
-Disk transfer buffers live in a small heap workspace in main RAM rather than
-on the limited ARM9 DTCM stack, leaving headroom for nested stdio/libfat calls.
-This does not change the file format; existing valid banks remain usable.
-Each game load reinitializes the ARM7 master sound and looping playback channel
-after ROM/cache I/O, rather than relying on the one-time boot setup surviving
-storage access. Tagged ARM7 queries check readable control/master registers and
-acknowledge the new playback configuration; write-only source/timer/length
-registers are represented by their last programmed values.
-The synchronous game loader runs on a temporary 32 KiB main-RAM stack and
-restores the original fast DTCM stack before gameplay. The linked FAT cache
-publication path can require at least 2,992 bytes including its callers, exceeding
-the 2,624 bytes left between DTCM data and the initial user stack. Moving just
-the serializer's buffers off-stack does not cover these nested library calls.
-The loader checks a 256-byte main-stack guard and the suspended DTCM stack
-space before accepting a game load. No cache format or synthesis mode changes.
-
-Gorf and Wizard of Wor Arcade demo and full ROMs have been hardware-tested with
-cache recognition, building, saving and loading, without audio failures after
-the loading-stack fix.
-The tested Gorf Arcade NTSC demo has 115 entries and uses about 1 MiB in memory.
-The Wizard of Wor demo has 189 words, 71 phrases and a roughly 4.48 MiB bank including
-inherited-control variants. Both are hardware-tested with good speech quality
-and full-speed gameplay; Wizard's initial build took roughly 75 seconds with
-4-5% speech CPU during play. Wizard support is now enabled in normal builds.
-Control discovery uses heap scratch storage, scans controls without constructing
-phonemes, searches only each word's own variants, and rejects more than 32,768
-word/token transitions.
-
-rubyQ's full CGP NTSC ROM uses an ARM-side queue that concatenates up to two
-FF-terminated command streams and sends one byte per frame through its 6502
-19,200-baud serial routine. Detection resolves Thumb queue calls and their
-PC-relative ROM pointers, not the filename or a fixed ROM checksum. Its 11
-referenced streams generate 63 entries including inherited-control variants,
-using roughly 1.16 MiB. Native regressions check every stream pair with no
-FULL-synthesis playback, PCM fidelity, serial/mixing and disk roundtrips.
-On-device performance and speech quality still require hardware testing.
-The VOX CACHE rename does not change saved setting values or existing cache files.
-
-Stratovox's full CGP NTSC ROM uses DPC+ 6502 code to send FF-terminated
-phrases, each preceded by an SCP FIFO reset. The extractor scans the actual
-serial and pointer-loading patterns across banks, validates the referenced
-streams and splits control-reset boundaries. The tested ROM produces a bank
-of 13 entries using about 516 KiB. Native tests exercise all 12 audible phrases,
-the silent command, interrupted speech, serial output and cache reload. As with
-other complete-word caches, prerendered lookahead can slightly change phrase
-timing versus FULL synthesis. Hardware testing is still needed.
-
-Frantic's September 17 and October 2, 2023 ROMs use the same ARM-side
-table-driven speech dispatcher with relocated tables. Recognition follows the
-dispatcher and initialization data rather than filenames or checksums. Both
-produce 37 words and 24 phrases, including the dispatcher's alternate endings;
-the prepared bank has 44 entries and uses about 603 KiB. Native tests exercise
-both ROMs, all phrase choices, PCM fidelity, serial playback and cache reload.
-Hardware performance and speech quality still need testing.
-
-StratO Gems Deluxe uses a bank-switched 6502 speech driver with indexed and
-direct FF-terminated streams. The extractor follows the driver and its pointer
-tables and divides long streams at command boundaries. The tested ROM yields
-29 streams and a 59-entry bank using about 1 MiB. Native tests cover all
-streams, continuous playback, and cache reload; a separate host probe also
-exercised the ROM's 6502 serial routine. Cached timing differed from FULL by up
-to about 44 ms per tested stream.
-Hardware performance and speech quality still need testing.
-
-ROM bank generation also stops after approximately 90 seconds, discards partial
-tables, and displays `CACHE TIMEOUT - USING FULL`.
-The deadline uses Timer 3 temporarily, restoring it before CPU profiling starts;
-control discovery and synthesis both poll it. FULL and PRE-RENDERED are unchanged.
-Developer recovery builds can disable Wizard, Stratovox, Frantic and StratO Gems cache generation with
-`touch arm9/source/speakjet/speakjetfp.h && make -j2 SJFP_ENABLE_WIZARD_ROM=0`
-after sourcing the devkit environment. Touch the header before switching back
-to `make -j2`, since changing compiler flags alone does not invalidate objects.
-Driver recognition is structural, not based on names or hashes; the ROM MD5
-only prevents reusing a disk bank for different contents under the same filename.
-Other speech formats and ROM layouts are not yet supported;
-an unsupported ROM starts directly with real-time synthesis, without a fallback
-message or added wait and without generating an allophone bank.
-
-Both the CDFJ+ folded LDA/STA path and the CDFJ++ rewritten opcode `0x62`
-preserve LDA's N/Z flags. Gorf filenames select CDFJ++, which rewrites LDA/STA
-pairs at load time. Its pitch-command transmitter depends on those flags;
-skipping their update drops the command byte and prevents matching the
-extracted word streams.
-
-ROM-cached words retain their exact pitch/speed/bend commands and within-word
-blending. Playback matches received command prefixes, but consumes only the
-commands actually in the FIFO, one sounding command at a time. An ambiguous
-prefix uses the current phoneme from a compatible cached word rather than FULL;
-later bytes refine the context during playback with a short crossfade. No future
-commands are invented or played before receipt. Until resolved, the neighboring
-phoneme's blending/release can be approximate; a context that has already ended
-does not replace the currently playing tail. Unexpected speech still uses FULL
-and is logged. Word boundaries and transitions from FULL remain approximations
-rather than bit-identical reproduction of the live synthesizer's oscillator/noise state.
-Serial power-on and save-state restore reset playback but retain the word bank.
-Filtering, gain, resampling, mixing, READY and SaveKey remain shared with FULL.
-Wizard's matching also checks inherited controls because
-its driver does not reset them between words. It recognizes
-direct pause tokens and retains ambiguous
-word boundaries until incoming commands distinguish them. Repeated phonemes
-remain part of the cached word rather than falling back to real-time synthesis.
-
-With CPU profiling enabled, VOX CACHE also displays diagnostic rows below
-E/S/P: `B` is word-bank attachment (1 = attached), `C`/`F` are cached/FULL shares
-of native sounding ticks, `N` is the share rendered FULL without an active word
-prefix, and `M` counts cache mismatches in the display window. These are playback
-fractions, not CPU percentages. `IN` shows the last eight decoded serial bytes;
-`MISS` retains the first failed prefix plus available lookahead. These diagnostics
-do not change synthesis and are disabled in normal builds (`ATARIVOX_PROFILE=0`).
-Temporary audio-state and stack-watermark display rows have been removed.
-Audio startup verification and stack guards remain active; failures are logged
-and displayed rather than silently ignored. Incorrectly sized audio IPC messages
-are discarded rather than overflowing the ARM7 handler's stack.
-
-AtariVox is selected through Controller, not a separate on/off switch. Old
-AtariVox enable settings are not carried over; select the new controller option
-and save it. Serial data uses SWCHA bit 0; READY uses bit 1 (high when ready,
+AtariVox is selected through Controller. Serial data uses SWCHA bit 0; READY uses bit 1 (high when ready,
 low when the speech buffer is more than half full). Sound must be enabled to
 hear speech. Save states remain available with AtariVox. Restoring a state
 resets speech and discards any phrase in progress rather than restoring the
@@ -318,39 +165,6 @@ When the chip is idle and its filters have reached a silent fixed point, it
 skips redundant filter processing while preserving sample-clock phase.
 Speech adds CPU overhead; a lower Sound setting can reduce the output mixing
 cost on slower hardware.
-
-Normal builds disable speech telemetry and CPU profiling
-(`ATARIVOX_PROFILE ?= 0` in `arm9/Makefile`); the FPS toggle only shows frame rate.
-For an opt-in developer profiling build, run from the source root after sourcing
-the devkit environment:
-
-```sh
-touch arm9/source/emucore/AtariVoxProfile.hxx arm9/source/emucore/AtariVox.hxx arm9/source/speakjet/speakjetfp.h
-make -j2 ATARIVOX_PROFILE=1
-```
-
-With profiling enabled and AtariVox selected, toggle the FPS display using the upper-left touch-screen
-corner to see CPU percentages refreshed approximately once per second:
-`E` = console emulation, including cartridge ARM code and native TIA audio;
-`S` = fixed-point SpeakJet rendering; `P` = speech serial decoding, resampling,
-queue handling, EEPROM pin delegation and mixing. `U` remains the cumulative
-speech underrun/rebuffer counter. The percentages are shares of elapsed real
-time, not shares of just those three categories; frame pacing, video interrupts
-and other frontend work are excluded, so they need not sum to 100%.
-
-The profiler uses ARM9 Timer 3 without interrupts, at roughly 30 us resolution.
-Nested speech and audio work is charged exclusively, not counted again in
-emulation. Instrumentation has overhead and these are approximate wall-time
-measurements, not instruction-level CPU profiling. Ignore the first reading
-after a long menu pause (the timer wraps every two seconds). No synthesis,
-serial timing or audio algorithm changes are made by profiling.
-
-To return to a normal build, repeat the header-touch command above and run
-`make -j2 ATARIVOX_PROFILE=0`. Compiler-flag changes alone do not invalidate
-existing objects; the headers cover both the C synthesizer and C++ controller
-layout and profiling hooks. With profiling disabled, these hooks compile away
-and the profiler reserves no timer; the bounded cache builder still uses Timer 3
-temporarily. Audio counters are not displayed in normal builds.
 
 These options are spread across two (2) pages ... use the L/R shoulder buttons to switch pages. This gets you access to some global settings for sound quality and default color palette (after saving, new games loaded will use the global settings by default and you can tweak individual games as desired).
 
@@ -431,8 +245,7 @@ In the /data directory of your SD card you will see some files auto-created by S
 * StellaDS.DAT - this contains the per-game settings (basically when you press START on the Configuration screen and it saves out your settings for the current game). The easiest way to set all your games back to default settings is to remove this file.
 * StellaDS.HI - this is the high-score file on a per-game basis. Up to 10 scores are saved per game by pressing the little Golden Chalice icon on the main screen.
 * StellaDS.EE - this is the SaveKey 32K EEPROM file for games that utilize a SaveKey. If you remove it, a new clean blank copy will be created.
-* `atarivox/prerender.avcache` - the shared PRE-RENDERED allophone/effect bank. Deleting it forces a fresh build the next time PRE-RENDERED is selected.
-* `atarivox/<rom_file_name>.avcache` - generated VOX CACHE speech banks. Deleting a bank forces a fresh build the next time that ROM is launched in VOX CACHE mode.
+* `atarivox/<rom_file_name>.avcache` - generated speech banks. Deleting a bank forces a rebuild the next time a supported ROM is launched with AtariVox.
 * StellaDS.FAV - this is the 4K favorites file where up to 1024 favorites (like/love - using the SELECT key on the file menu) are stored.
 Save states are stored separately in a `sav` subfolder beside the game ROM,
 not in `/data`: for example, `/roms/a2600/sav/game.sav`. This applies both when
@@ -542,6 +355,7 @@ Thanks and Credits :
 * To Wintermute for devkitpro and libnds (http://www.devkitpro.org)
 * To Alekmaul and The Chuckster for porting Stella to the DS.
 * To John Champeau for his support in helping me optimize the emualtor for his advanced arm-assisted games.
+* To Andrew Davie for the MIT-licensed SpeakJet emulation used for AtariVox speech.
 
 Version History:
 -----------------------

@@ -86,7 +86,7 @@ struct CartInfo
   uInt8 spare5_0;
   uInt8 atariVoxGain;
   uInt8 atariVoxRate;
-  uInt8 atariVoxSynth;
+  uInt8 spare8_0;
   uInt8 spare1_1;
   uInt8 spare2_1;
   uInt8 spare3_1;
