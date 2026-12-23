@@ -502,7 +502,8 @@ static void checkPCMDiskStartup()
 
 static void checkROMSpeech(const char* path, unsigned game = 0)
 {
-  const bool wizard = game == 1, ruby = game == 2, stratovox = game == 3;
+  const bool wizard = game == 1, ruby = game == 2, stratovox = game == 3,
+             frantic = game == 4, stratogems = game == 5;
   std::vector<uint8_t> image(32768);
   FILE* input = fopen(path, "rb");
   assert(input && fread(image.data(), 1, image.size(), input) == image.size());
@@ -520,7 +521,22 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
     }
     while (image[q] != 255) phrase.push_back(image[q++]);
   };
-  if (stratovox) {
+  if (stratogems) {
+    unsigned q = 0x7000 + ((image[0x2f17] & 15) << 8) + image[0x2f27];
+    while (q < image.size() && image[q] != 255) phrase.push_back(image[q++]);
+    assert(q < image.size());
+  } else if (frantic) {
+    auto address16 = [&](unsigned at) { return unsigned(image[at]) | unsigned(image[at + 1]) << 8; };
+    auto address32 = [&](unsigned at) { return address16(at) | address16(at + 2) << 16; };
+    unsigned entry = address32(0x17f8) & ~1u;
+    unsigned data = address32(entry + 0x4c);
+    unsigned words = address32(data + 64), phrases = address32(data + 56);
+    unsigned p = address16(phrases + 2);
+    while (image[p] != 255) {
+      unsigned q = address16(words + 2 * image[p++]);
+      while (image[q] != 255) phrase.push_back(image[q++]);
+    }
+  } else if (stratovox) {
     unsigned q = 0x5d42;
     while (q < image.size() && image[q] != 255) phrase.push_back(image[q++]);
     assert(q < image.size());
@@ -551,7 +567,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
   }
   Event event;
 #if SJFP_ENABLE_WIZARD_ROM
-  if (!wizard && !stratovox) {
+  if (!wizard && !stratovox && !frantic && !stratogems) {
     for (bool below : {false, true}) {
       deadlineProgress = 0;
       deadlineBelowThreshold = below;
@@ -571,7 +587,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
 #endif
   char directory[] = "/tmp/stella-avcache-XXXXXX";
   std::string cachePath;
-  if (!wizard || SJFP_ENABLE_WIZARD_ROM) {
+  if (!(wizard || stratovox || frantic || stratogems) || SJFP_ENABLE_WIZARD_ROM) {
     assert(mkdtemp(directory));
     cachePath = std::string(directory) + "/game.bin.avcache";
     checkDiskStartup(image, cachePath);
@@ -583,10 +599,10 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
     cacheBuilds = cacheLoads = 0;
     // The loud rubyQ phrase can legitimately clip at 2x gain.
     AtariVox vox(Controller::Right, event, Cpu, 20933,
-        (ruby || stratovox) ? AtariVox::Gain1x : AtariVox::Gain2x,
+        (ruby || stratovox || frantic || stratogems) ? AtariVox::Gain1x : AtariVox::Gain2x,
         rate, AtariVox::SynthROM, cacheProgress, image.data(), image.size(),
         cachePath.empty() ? NULL : cachePath.c_str(), CacheMD5);
-    if (wizard && !SJFP_ENABLE_WIZARD_ROM) {
+    if ((wizard || stratovox || frantic || stratogems) && !SJFP_ENABLE_WIZARD_ROM) {
       assert(!vox.hasROMSpeech());
       continue;
     }
@@ -638,7 +654,7 @@ static void checkROMSpeech(const char* path, unsigned game = 0)
 
 int main(int argc, char** argv)
 {
-  assert(argc <= 5);
+  assert(argc <= 8);
   checkPCMDiskStartup();
   {
     Event event;
@@ -736,7 +752,10 @@ int main(int argc, char** argv)
   if (argc >= 2) checkROMSpeech(argv[1]);
   if (argc >= 3) checkROMSpeech(argv[2], 1);
   if (argc >= 4) checkROMSpeech(argv[3], 2);
-  if (argc == 5) checkROMSpeech(argv[4], 3);
+  if (argc >= 5) checkROMSpeech(argv[4], 3);
+  if (argc >= 6) checkROMSpeech(argv[5], 4);
+  if (argc >= 7) checkROMSpeech(argv[6], 4);
+  if (argc >= 8) checkROMSpeech(argv[7], 5);
   puts("AtariVox serial, FIFO, EEPROM delegation, rates, gain, restore and clock-drift audio: OK");
   return 0;
 }

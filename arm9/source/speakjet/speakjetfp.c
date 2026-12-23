@@ -100,6 +100,9 @@ struct sjfp_rom_bank {
 typedef struct rom_layout {
   const uint8_t *bank, *phrases;
   unsigned phrase_count, word_count;
+  bool frantic_phrases;
+  bool generated_phrases;
+  uint8_t sequences[32][5];
 } rom_layout;
 
 struct sj_chip {
@@ -1862,6 +1865,93 @@ static bool rom_extract_ruby(const uint8_t *image, size_t size, sjfp_rom_bank *b
   return true;
 }
 
+static bool rom_extract_frantic(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
+                                rom_layout *layout, enum sjfp_rom_result *result) {
+  static const uint8_t startup[] = {
+    0x0f,0x48,0x02,0x68,0x00,0x2a,0x14,0xd4,0x01,0x32,0x02,0x60,0x01,0x2a,0x10,0xd1,
+    0x00,0x20,0x0c,0x49,0x0c,0x4a,0x89,0x1a,0x04,0x39,0x01,0xd4,0x50,0x50,0xfb,0xd1,
+    0x0a,0x48,0x0b,0x49,0x0b,0x4a,0x89,0x1a,0x04,0x39,0x02,0xd4,0x43,0x58,0x53,0x50
+  };
+  static const uint8_t dispatch[] = {
+    0x70,0xb5,0x00,0x25,0x2b,0x48,0x43,0x68,0x9d,0x73,0x5b,0x78,0x9b,0x07,0x2a,0xd5,
+    0x29,0x4b,0x5a,0x69,0x01,0x6c,0x52,0x00,0x51,0x5e,0x9a,0x69,0x8c,0x5c,0xff,0x2c,
+    0x29,0xd0,0xaa,0x42,0x0a,0xd0,0x89,0x18,0x01,0x39,0x09,0x78,0x15,0x29,0x1d,0xd1
+  };
+  static const uint8_t phrase_dispatch[] = {
+    0xd9,0x68,0x80,0x6b,0x49,0x00,0x1a,0x69,0x09,0x5e,0x89,0x5c,0xff,0x29,0xef,0xd0,
+    0x25,0x29,0x0e,0xd1
+  };
+  bool cdfj = false, found = false;
+  for (unsigned at = 0; at + 12 <= 0x800; at += 4)
+    if (!memcmp(image + at, "PLUSCDFJ\x01\0\0\0", 12)) { cdfj = true; break; }
+  if (!cdfj) return false;
+  unsigned entry = rom_get32(image + 0x17f8) & ~1u;
+  if (entry > size - 0x60 || memcmp(image + entry, startup, sizeof startup)) return false;
+  unsigned data = rom_get32(image + entry + 0x4c);
+  if (rom_get32(image + entry + 0x50) != 0x4000164c ||
+      rom_get32(image + entry + 0x54) != 0x40001600 ||
+      data > size - 68) return false;
+  for (unsigned at = entry + sizeof startup; at + 0xc0 <= size; at += 2)
+    if (!memcmp(image + at, dispatch, sizeof dispatch) &&
+        !memcmp(image + at + 0x76, phrase_dispatch, sizeof phrase_dispatch) &&
+        rom_get32(image + at + 0xb4) == 0x40001600 &&
+        rom_get32(image + at + 0xb8) == 0x4000164c &&
+        rom_get32(image + at + 0xbc) == 0x400017cc) {
+      found = true;
+      break;
+    }
+  if (!found) return false;
+  unsigned words = rom_get32(image + data + 64);
+  unsigned phrases = rom_get32(image + data + 56);
+  if (words >= size || phrases <= words || phrases > size - 2 ||
+      phrases - words != 37 * 2) return false;
+  unsigned cursor = rom_address(image + words);
+  if (cursor < data + 68 || cursor >= size) return false;
+  if (!rom_allocate(bank, ROM_VARIANTS, result)) return false;
+  for (unsigned w = 0; w < 37; ++w) {
+    if (rom_address(image + words + w * 2) != cursor || cursor >= size) return false;
+    rom_word *word = &bank->words[bank->count++];
+    while (cursor < size && image[cursor] != 255) {
+      uint8_t code = image[cursor++];
+      if (!(code <= 8 || code == 14 || code == 15 ||
+            (code >= 20 && code <= 23) || code == 26 || code == 30 ||
+            code == 31 || (code >= 128 && code <= 254))) return false;
+      unsigned bytes = sj_command_size(code);
+      if (word->length + bytes > ROM_BYTES || cursor + bytes - 1 >= size) return false;
+      word->commands[word->length++] = code;
+      if (bytes == 2) word->commands[word->length++] = image[cursor++];
+    }
+    if (!word->length || cursor == size) return false;
+    ++cursor;
+  }
+  unsigned count = 0;
+  while (phrases + 2 * count + 1 < size &&
+         rom_address(image + phrases + 2 * count) == cursor) {
+    if (count == 127) return false;
+    unsigned length = 0;
+    while (cursor < size && image[cursor] != 255) {
+      uint8_t token = image[cursor++];
+      if (token > 37 ||
+          (token == 37 && (count >= 20 || cursor == size || image[cursor] != 255)))
+        return false;
+      if (++length > 127) return false;
+    }
+    if (!length || cursor == size) return false;
+    ++cursor;
+    ++count;
+  }
+  if (count < 24) return false;
+  while (cursor < size)
+    if (image[cursor++] != 255) return false;
+  bank->stream_words = true;
+  layout->bank = image;
+  layout->phrases = image + phrases;
+  layout->word_count = 37;
+  layout->phrase_count = count;
+  layout->frantic_phrases = true;
+  return true;
+}
+
 static bool rom_finish_strat_word(sjfp_rom_bank *bank) {
   rom_word *word = &bank->words[bank->count];
   if (!word->length) return false;
@@ -1935,6 +2025,98 @@ static bool rom_extract_stratovox(const uint8_t *image, size_t size, sjfp_rom_ba
   if (producers < 2 || bank->count < 2) return false;
   bank->stream_words = true;
   layout->word_count = layout->phrase_count = bank->count;
+  return true;
+}
+
+static bool rom_extract_stratogems(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
+                                    rom_layout *layout, enum sjfp_rom_result *result) {
+  static const uint8_t serial[] = {
+    0x49,0xff,0xf0,0x21,0x85,0xef,0xe6,0xd8,0xd0,0x02,0xe6,0xd9,0x38,
+    0xad,0x81,0x02,0x29,0xfe,0x69,0x00,0x8d,0x81,0x02,0xc0,0x09,0xf0
+  };
+  static const uint8_t fetch[] = {
+    0x0c,0xfb,0x1f,0xb1,0xd8,0x0c,0xf6,0x1f,0x4c
+  };
+  if (size != 32768) return false;
+  const uint8_t *code = image + 0x2000, *speech = image + 0x7000;
+  unsigned driver = 0;
+  for (; driver + sizeof serial < 0xf80; ++driver)
+    if (!memcmp(code + driver, serial, sizeof serial)) break;
+  if (driver + sizeof serial >= 0xf80 ||
+      memcmp(speech + 0xfb0, fetch, sizeof fetch) ||
+      rom_address(speech + 0xfb9) != 0x3000 + driver) return false;
+  unsigned first = UINT_MAX, second = UINT_MAX;
+  for (unsigned at = 0; at + 14 < 0xf80; ++at) {
+    const uint8_t *p = code + at;
+    if (p[0] == 0xbd && p[3] == 0x85 && p[4] == 0xd8 &&
+        p[5] == 0xbd && p[8] == 0x85 && p[9] == 0xd9 &&
+        p[10] == 0xf8 && p[11] == 0x18)
+      first = at;
+    if (p[0] == 0xbd && p[3] == 0x85 && p[4] == 0xd9 &&
+        p[5] == 0xbd && p[8] == 0x85 && p[9] == 0xd8 &&
+        p[10] == 0xe0 && p[11] == 15)
+      second = at;
+  }
+  if (first == UINT_MAX || second == UINT_MAX) return false;
+  unsigned lo1 = rom_address(code + first + 1), hi1 = rom_address(code + first + 6);
+  unsigned hi2 = rom_address(code + second + 1), lo2 = rom_address(code + second + 6);
+  if (lo1 < 0x3000 || hi1 < 0x3000 || hi2 < 0x3000 || lo2 < 0x3000 ||
+      lo1 > 0x3ff6 || hi1 > 0x3ff6 || hi2 > 0x3ff0 || lo2 > 0x3ff0)
+    return false;
+  unsigned addresses[32], count = 0;
+  for (unsigned i = 0; i < 26; ++i) {
+    unsigned low = i < 10 ? code[(lo1 & 0xfff) + i] : code[(lo2 & 0xfff) + i - 10];
+    unsigned high = i < 10 ? code[(hi1 & 0xfff) + i] : code[(hi2 & 0xfff) + i - 10];
+    if ((high & 0x7f) != 0x70 && (high & 0x7f) != 0x71 &&
+        (high & 0x7f) != 0x72 && (high & 0x7f) != 0x73) return false;
+    addresses[count++] = ((high & 15) << 8) | low;
+  }
+  for (unsigned at = 0; at + 8 <= 0xf80; ++at) {
+    const uint8_t *p = code + at;
+    if (p[0] != 0xa9 || p[2] != 0x85 || p[3] != 0xd8 ||
+        p[4] != 0xa9 || p[6] != 0x85 || p[7] != 0xd9) continue;
+    if ((p[5] & 0x7c) != 0x70) return false;
+    unsigned address = ((p[5] & 15) << 8) | p[1];
+    if (speech[address] == 255) continue;
+    unsigned i = 0;
+    while (i < count && addresses[i] != address) ++i;
+    if (i == count) {
+      if (count == 32) return false;
+      addresses[count++] = address;
+    }
+  }
+  if (count < 28 || !rom_allocate(bank, ROM_VARIANTS, result)) return false;
+  for (unsigned p = 0; p < count; ++p) {
+    unsigned at = addresses[p], parts = 0;
+    if (speech[at] == '\\') {
+      if (at + 4 >= 0xf80 || memcmp(speech + at, "\\0RX", 4)) return false;
+      at += 4;
+    }
+    memset(layout->sequences[p], 255, sizeof layout->sequences[p]);
+    while (at < 0xf80 && speech[at] != 255) {
+      if (parts == 4 || bank->count == ROM_WORDS) return false;
+      rom_word *word = &bank->words[bank->count];
+      layout->sequences[p][parts++] = bank->count++;
+      while (at < 0xf80 && speech[at] != 255) {
+        uint8_t code_byte = speech[at];
+        if (!(code_byte <= 8 || code_byte == 14 || code_byte == 15 ||
+              (code_byte >= 20 && code_byte <= 23) || code_byte == 26 ||
+              code_byte == 30 || code_byte == 31 ||
+              (code_byte >= 128 && code_byte <= 254))) return false;
+        unsigned bytes = sj_command_size(code_byte);
+        if (at + bytes >= 0xf80) return false;
+        if (word->length + bytes > ROM_BYTES) break;
+        for (unsigned i = 0; i < bytes; ++i)
+          word->commands[word->length++] = speech[at++];
+      }
+      if (!word->length) return false;
+    }
+    if (!parts || at == 0xf80) return false;
+  }
+  bank->stream_words = true;
+  layout->phrase_count = count;
+  layout->word_count = bank->count;
+  layout->generated_phrases = true;
   return true;
 }
 
@@ -2089,17 +2271,25 @@ static bool rom_prepare_streams(sjfp_rom_bank *bank, sj_chip *source, const rom_
   }
   for (unsigned s = 0; s < count; ++s) {
     for (unsigned p = 0; p < layout->phrase_count; ++p) {
-      for (unsigned swap = 0; swap < (layout->phrases ? 2u : 1u); ++swap) {
+      for (unsigned swap = 0; swap < (layout->frantic_phrases ? 4u : layout->phrases ? 2u : 1u); ++swap) {
         sj_controls state = states[s];
-        const uint8_t *phrase = layout->phrases ?
-            layout->bank + rom_address(layout->phrases + 2 * p) - 0xd000 : NULL;
+        const uint8_t *phrase = layout->generated_phrases ? layout->sequences[p] : layout->phrases ?
+            layout->bank + rom_address(layout->phrases + 2 * p) -
+                (layout->frantic_phrases ? 0 : 0xd000) : NULL;
         for (unsigned at = 0; phrase ? *phrase != 255 : at == 0; ++at) {
           if (rom_aborted(limits) || ++steps > ROM_PREPARE_STEPS) return false;
           unsigned index = p;
           if (phrase) {
             uint8_t token = *phrase++;
-            index = token < 32 ? layout->word_count + token : token - 32u;
-            if (token >= 32 && index == 1) index += swap;
+            /* Frantic's final token selects one of four alternate phrases. */
+            if (layout->generated_phrases)
+              index = token;
+            else if (layout->frantic_phrases)
+              index = token == 37 ? 20 + swap : token;
+            else {
+              index = token < 32 ? layout->word_count + token : token - 32u;
+              if (token >= 32 && index == 1) index += swap;
+            }
           }
           sj_controls end;
           if (!rom_add_variant(bank, source, index, &state, &end)) return false;
@@ -2127,7 +2317,13 @@ static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
     if (rom_extract_ruby(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
     if (SJFP_ENABLE_WIZARD_ROM &&
+        rom_extract_frantic(image, size, bank, layout, result)) return true;
+    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
+    if (SJFP_ENABLE_WIZARD_ROM &&
         rom_extract_stratovox(image, size, bank, layout, result)) return true;
+    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
+    if (SJFP_ENABLE_WIZARD_ROM &&
+        rom_extract_stratogems(image, size, bank, layout, result)) return true;
     if (bank->words || *result == SJFP_ROM_NOMEM) return false;
     return SJFP_ENABLE_WIZARD_ROM &&
            rom_extract_wizard(image, size, bank, layout, result);

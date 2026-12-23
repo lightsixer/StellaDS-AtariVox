@@ -865,7 +865,11 @@ static void test_rom_preparation_budget(void)
     image[0x400 + 2 * i] = 0;
     image[0x401 + 2 * i] = 0xd1;
   }
-  rom_layout layout = {image, image + 0x400, 64, 1};
+  rom_layout layout = {0};
+  layout.bank = image;
+  layout.phrases = image + 0x400;
+  layout.phrase_count = 64;
+  layout.word_count = 1;
   rom_limits limits = {0};
   assert(64 * 2 * 256 == ROM_PREPARE_STEPS);
   assert(rom_prepare_streams(&bank, source, &layout, states, &limits));
@@ -1075,6 +1079,209 @@ static void test_ruby_mode(const char *path)
   sjfp_free_rom_bank(bank);
 }
 
+static void test_stratogems_mode(const char *path)
+{
+  uint8_t image[32768], bad[32768];
+  FILE *input = fopen(path, "rb");
+  assert(input && fread(image, 1, sizeof image, input) == sizeof image);
+  assert(fgetc(input) == EOF && fclose(input) == 0);
+  enum sjfp_rom_result result;
+#if !SJFP_ENABLE_WIZARD_ROM
+  assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  return;
+#endif
+  sjfp_rom_bank extracted = {0};
+  rom_layout layout = {0};
+  assert(rom_extract(image, sizeof image, &extracted, &layout, &result));
+  assert(layout.generated_phrases && layout.phrase_count == 29);
+  const unsigned corruptions[] = {0x279c, 0x7fb0, 0x2f03, 0x709a};
+  for (unsigned i = 0; i < sizeof corruptions / sizeof corruptions[0]; ++i) {
+    memcpy(bad, image, sizeof bad);
+    bad[corruptions[i]] = i == 2 ? 0x60 : 0x7f;
+    assert(!sjfp_new_rom_bank(bad, sizeof bad, &result, NULL, NULL));
+    assert(result == SJFP_ROM_UNSUPPORTED);
+  }
+  test_rom_timeout(image, sizeof image, false);
+  sjfp_rom_bank *bank = sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL);
+  assert(bank && result == SJFP_ROM_OK && bank->stream_words);
+  printf("StratO Gems ROM bank: %zu bytes, %u entries\n", bank->bytes, bank->count);
+  bank = test_disk_bank(bank);
+  test_stream_words(bank);
+  sj_chip *full = sj_new(), *cached = sj_new();
+  assert(full && cached);
+  sjfp_set_rom_bank(cached, bank);
+  unsigned addresses[29];
+  for (unsigned i = 0; i < 10; ++i)
+    addresses[i] = 0x7000 + ((image[0x2f03 + i] & 15) << 8) + image[0x2f0d + i];
+  for (unsigned i = 0; i < 16; ++i)
+    addresses[10 + i] = 0x7000 + ((image[0x2f17 + i] & 15) << 8) + image[0x2f27 + i];
+  addresses[26] = 0x7070;
+  addresses[27] = 0x7357;
+  addresses[28] = 0x7001;
+  uint64_t cached_ticks = 0, full_ticks = 0;
+  unsigned max_timing_delta = 0;
+  for (unsigned p = 0; p < 29; ++p) {
+    unsigned end = addresses[p];
+    while (end < sizeof image && image[end] != 255) ++end;
+    assert(end < sizeof image);
+    unsigned sent = addresses[p], full_end = 0, cached_end = 0;
+    for (unsigned tick = 0; sent < end || full->count || full->sounding ||
+         cached->count || cached->sounding; ++tick) {
+      if (sent < end && tick % (CHIP_RATE / 60) == 0 &&
+          !sj_buffer_half_full(full) && !sj_buffer_half_full(cached)) {
+        assert(sj_write_byte(full, image[sent]) && sj_write_byte(cached, image[sent]));
+        ++sent;
+      }
+      if (!cached->sounding) next_command(cached);
+      if (cached->rom_segment) ++cached_ticks;
+      else if (cached->sounding) ++full_ticks;
+      synth_tick(full);
+      synth_tick(cached);
+      if (full->sounding || full->count) full_end = tick + 1;
+      if (cached->sounding || cached->count) cached_end = tick + 1;
+      if (sjfp_rom_mismatch(cached))
+        fprintf(stderr, "StratO Gems phrase %u misses at %u\n", p, tick);
+      assert(!sjfp_rom_mismatch(cached) && tick < CHIP_RATE * 30);
+    }
+    unsigned delta = abs((int)full_end - (int)cached_end);
+    if (delta > max_timing_delta) max_timing_delta = delta;
+  }
+  printf("StratO Gems phrase ticks: cached=%llu full=%llu max timing delta=%u\n",
+         (unsigned long long)cached_ticks, (unsigned long long)full_ticks, max_timing_delta);
+  assert(cached_ticks && !full_ticks && max_timing_delta <= CHIP_RATE / 20);
+  uint8_t bytes[2048];
+  unsigned length = 0;
+  for (unsigned p = 0; p < 29; ++p) {
+    unsigned at = addresses[p];
+    while (at < sizeof image && image[at] != 255) {
+      assert(length < sizeof bytes);
+      bytes[length++] = image[at++];
+    }
+    assert(at < sizeof image);
+  }
+  sj_power_on(cached);
+  sjfp_set_rom_bank(cached, bank);
+  unsigned sent = 0;
+  for (unsigned tick = 0; sent < length || cached->count || cached->sounding; ++tick) {
+    if (sent < length && tick % (CHIP_RATE / 60) == 0 && !sj_buffer_half_full(cached))
+      assert(sj_write_byte(cached, bytes[sent++]));
+    synth_tick(cached);
+    if (sjfp_rom_mismatch(cached))
+      fprintf(stderr, "StratO Gems continuous playback misses at %u (byte %u)\n", tick, sent);
+    assert(!sjfp_rom_mismatch(cached) && tick < CHIP_RATE * 180);
+  }
+  sj_free(full);
+  sj_free(cached);
+  sjfp_free_rom_bank(bank);
+  free(extracted.words);
+}
+
+static void test_frantic_mode(const char *path)
+{
+  uint8_t image[32768], bad[32768];
+  FILE *input = fopen(path, "rb");
+  assert(input && fread(image, 1, sizeof image, input) == sizeof image);
+  assert(fgetc(input) == EOF && fclose(input) == 0);
+  enum sjfp_rom_result result;
+#if !SJFP_ENABLE_WIZARD_ROM
+  assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  return;
+#endif
+  sjfp_rom_bank extracted = {0};
+  rom_layout layout = {0};
+  assert(rom_extract(image, sizeof image, &extracted, &layout, &result));
+  assert(extracted.count == 37 && layout.phrase_count == 24 && layout.frantic_phrases);
+  const unsigned entry = rom_get32(image + 0x17f8) & ~1u;
+  const unsigned data = rom_get32(image + entry + 0x4c);
+  const unsigned words = rom_get32(image + data + 64);
+  const unsigned phrases = rom_get32(image + data + 56);
+  for (unsigned corruption = 0; corruption < 4; ++corruption) {
+    memcpy(bad, image, sizeof bad);
+    if (corruption == 0) bad[entry] ^= 1;
+    if (corruption == 1) bad[words + 2] ^= 1;
+    if (corruption == 2) bad[rom_address(image + phrases)] = 38;
+    if (corruption == 3) bad[sizeof bad - 1] = 0;
+    assert(!sjfp_new_rom_bank(bad, sizeof bad, &result, NULL, NULL));
+    assert(result == SJFP_ROM_UNSUPPORTED);
+  }
+  rom_abort_test immediate = {0, 0, 0, UINT_MAX};
+  assert(!sjfp_new_rom_bank_bounded(image, sizeof image, &result,
+      test_abort_progress, &immediate, test_rom_abort, &immediate));
+  assert(result == SJFP_ROM_TIMEOUT);
+  sjfp_rom_bank *bank = sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL);
+  assert(bank && result == SJFP_ROM_OK && bank->stream_words);
+  printf("Frantic ROM bank: %zu bytes, %u entries\n", bank->bytes, bank->count);
+  bank = test_disk_bank(bank);
+  test_stream_words(bank);
+  sj_chip *full = sj_new(), *cached = sj_new();
+  assert(full && cached);
+  uint64_t cached_ticks = 0, full_ticks = 0;
+  for (unsigned swap = 0; swap < 4; ++swap) {
+    sj_power_on(full);
+    sj_power_on(cached);
+    sjfp_set_rom_bank(cached, bank);
+    for (unsigned p = 0; p < layout.phrase_count; ++p) {
+      uint8_t bytes[2048];
+      unsigned length = 0;
+      const uint8_t *phrase = image + rom_address(layout.phrases + 2 * p);
+      while (*phrase != 255) {
+        unsigned token = *phrase++;
+        const rom_word *word = &extracted.words[token == 37 ? 20 + swap : token];
+        assert(length + word->length <= sizeof bytes);
+        memcpy(bytes + length, word->commands, word->length);
+        length += word->length;
+      }
+      unsigned sent = 0;
+      for (unsigned tick = 0; sent < length || full->count || full->sounding ||
+           cached->count || cached->sounding; ++tick) {
+        if (sent < length && tick % (CHIP_RATE / 60) == 0 &&
+            !sj_buffer_half_full(full) && !sj_buffer_half_full(cached)) {
+          assert(sj_write_byte(full, bytes[sent]) && sj_write_byte(cached, bytes[sent]));
+          ++sent;
+        }
+        if (!cached->sounding) next_command(cached);
+        if (cached->rom_segment) ++cached_ticks;
+        else if (cached->sounding) ++full_ticks;
+        synth_tick(full);
+        synth_tick(cached);
+        if (sjfp_rom_mismatch(cached))
+          fprintf(stderr, "Frantic phrase %u choice %u misses at %u\n", p, swap, tick);
+        assert(!sjfp_rom_mismatch(cached) && tick < CHIP_RATE * 30);
+      }
+    }
+  }
+  printf("Frantic phrase ticks: cached=%llu full=%llu\n",
+         (unsigned long long)cached_ticks, (unsigned long long)full_ticks);
+  assert(cached_ticks && !full_ticks);
+  uint8_t bytes[8192];
+  unsigned length = 0;
+  for (unsigned p = 0; p < layout.phrase_count; ++p) {
+    const uint8_t *phrase = image + rom_address(layout.phrases + 2 * p);
+    while (*phrase != 255) {
+      unsigned token = *phrase++;
+      const rom_word *word = &extracted.words[token == 37 ? 20 + p % 4 : token];
+      assert(length + word->length <= sizeof bytes);
+      memcpy(bytes + length, word->commands, word->length);
+      length += word->length;
+    }
+  }
+  sj_power_on(cached);
+  sjfp_set_rom_bank(cached, bank);
+  unsigned sent = 0;
+  for (unsigned tick = 0; sent < length || cached->count || cached->sounding; ++tick) {
+    if (sent < length && tick % (CHIP_RATE / 60) == 0 && !sj_buffer_half_full(cached))
+      assert(sj_write_byte(cached, bytes[sent++]));
+    synth_tick(cached);
+    assert(!sjfp_rom_mismatch(cached) && tick < CHIP_RATE * 180);
+  }
+  sj_free(full);
+  sj_free(cached);
+  sjfp_free_rom_bank(bank);
+  free(extracted.words);
+}
+
 static void test_stratovox_mode(const char *path)
 {
   uint8_t image[32768], bad[32768];
@@ -1185,7 +1392,7 @@ static void test_stratovox_mode(const char *path)
 
 int main(int argc, char** argv)
 {
-  assert(argc <= 5);
+  assert(argc <= 8);
   test_rounding();
   test_volume_changes();
   test_phase_steps();
@@ -1202,7 +1409,10 @@ int main(int argc, char** argv)
   test_rom_mode(argc >= 2 ? argv[1] : NULL);
   if (argc >= 3) test_wizard_mode(argv[2]);
   if (argc >= 4) test_ruby_mode(argv[3]);
-  if (argc == 5) test_stratovox_mode(argv[4]);
+  if (argc >= 5) test_stratovox_mode(argv[4]);
+  if (argc >= 6) test_frantic_mode(argv[5]);
+  if (argc >= 7) test_frantic_mode(argv[6]);
+  if (argc >= 8) test_stratogems_mode(argv[7]);
   puts("SpeakJet arithmetic, controls, sample rates, filters and settled silence: OK");
   return 0;
 }

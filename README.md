@@ -161,7 +161,7 @@ Changing the AtariVox output rate or gain does not invalidate this native-rate b
 
 If the file is missing, outdated, corrupt, or belongs to a different ROM image,
 the emulator displays `Building speech cache...`, validates the ROM's Gorf,
-Wizard of Wor, rubyQ, or Stratovox speech driver, and renders its actual complete words with
+Wizard of Wor, rubyQ, Stratovox, Frantic, or StratO Gems speech driver, and renders its speech with
 FULL synthesis. Before starting the game it writes the bank to a temporary file,
 closes it, and publishes the `.avcache` file. Interrupted writes are not loaded
 as completed caches. Directory/read/write failures are logged and display
@@ -222,11 +222,29 @@ of 13 entries using about 516 KiB. Native tests exercise all 12 audible phrases,
 the silent command, interrupted speech, serial output and cache reload. As with
 other complete-word caches, prerendered lookahead can slightly change phrase
 timing versus FULL synthesis. Hardware testing is still needed.
+
+Frantic's September 17 and October 2, 2023 ROMs use the same ARM-side
+table-driven speech dispatcher with relocated tables. Recognition follows the
+dispatcher and initialization data rather than filenames or checksums. Both
+produce 37 words and 24 phrases, including the dispatcher's alternate endings;
+the prepared bank has 44 entries and uses about 603 KiB. Native tests exercise
+both ROMs, all phrase choices, PCM fidelity, serial playback and cache reload.
+Hardware performance and speech quality still need testing.
+
+StratO Gems Deluxe uses a bank-switched 6502 speech driver with indexed and
+direct FF-terminated streams. The extractor follows the driver and its pointer
+tables and divides long streams at command boundaries. The tested ROM yields
+29 streams and a 59-entry bank using about 1 MiB. Native tests cover all
+streams, continuous playback, and cache reload; a separate host probe also
+exercised the ROM's 6502 serial routine. Cached timing differed from FULL by up
+to about 44 ms per tested stream.
+Hardware performance and speech quality still need testing.
+
 ROM bank generation also stops after approximately 90 seconds, discards partial
 tables, and displays `CACHE TIMEOUT - USING FULL`.
 The deadline uses Timer 3 temporarily, restoring it before CPU profiling starts;
 control discovery and synthesis both poll it. FULL and PRE-RENDERED are unchanged.
-Developer recovery builds can disable Wizard and Stratovox cache generation with
+Developer recovery builds can disable Wizard, Stratovox, Frantic and StratO Gems cache generation with
 `touch arm9/source/speakjet/speakjetfp.h && make -j2 SJFP_ENABLE_WIZARD_ROM=0`
 after sourcing the devkit environment. Touch the header before switching back
 to `make -j2`, since changing compiler flags alone does not invalidate objects.
@@ -484,14 +502,14 @@ g++ -O2 -Wall -Wextra -Werror -I"$test_dir" tests/cdfj_flags_test.cpp -o "$test_
 ```
 
 The native speech regression accepts optional Gorf and Wizard demo fixtures,
-followed by full rubyQ and Stratovox CGP NTSC ROMs. It checks word PCM, inherited
+followed by rubyQ, Stratovox, both Frantic ROMs and StratO Gems. It checks word PCM, inherited
 controls, streamed phrases, malformed drivers, bounded aborts and disk roundtrips:
 
 ```sh
 test_dir=$(mktemp -d)
 gcc -O2 -Wall -Wextra -Werror -Wno-sign-compare -DATARIVOX_PROFILE=0 \
   tests/speakjetfp_test.c -o "$test_dir/speakjetfp_test"
-"$test_dir/speakjetfp_test" /path/to/Gorf-demo.bin /path/to/Wizard-demo.bin /path/to/rubyQ-full.bin /path/to/Stratovox-full.bin
+"$test_dir/speakjetfp_test" /path/to/Gorf-demo.bin /path/to/Wizard-demo.bin /path/to/rubyQ-full.bin /path/to/Stratovox-full.bin /path/to/Frantic-20230917.bin /path/to/Frantic-20231002.bin /path/to/StratOGems.bin
 ```
 
 The ARM7 audio regression extracts the actual production handlers and replaces
