@@ -300,7 +300,7 @@ Version History:
 -----------------------
 8.6\* : 24-Dec-2026(\*) by wavemotion-dave
   * AtariVox real-time speech synthesis for compatible games, with performance-enhancing speech caching for certain titles.
-  * Fixed for Save/Restore state file path bug when launching .a26 roms from TwilightMenu++
+  * Fixed Save/Restore state file path bug when launching .a26 roms from TwilightMenu++
     
 8.5 : 10-Dec-2026 by wavemotion-dave
   * Improved Meltdown graphics rendering so the two right-most columns are more round.
