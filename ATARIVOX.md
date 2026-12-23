@@ -206,7 +206,7 @@ Ignore the first reading after a long menu pause. To return to a normal build,
 repeat the header-touch command and run `make -j2 ATARIVOX_PROFILE=0`; changing
 compiler flags alone does not invalidate existing objects.
 
-##Native regression commands and optional ROM fixtures.
+## Native regression commands and optional ROM fixtures.
 
 AtariVox-related tests:
 -----------------------
