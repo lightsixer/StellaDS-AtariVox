@@ -4,10 +4,10 @@ For controller selection and sound settings, see the [README](README.md).
 
 ## Controller and audio
 
-The right-port AtariVox controller extends SaveKey. Pin 1 carries 19,200-baud
-8-N-1 serial data, sampled from CPU-cycle timestamps; pin 2 reports READY high
-when the SpeakJet FIFO can accept data. Pins 3 and 4 remain connected to the
-SaveKey EEPROM implementation.
+The right-port AtariVox controller extends SaveKey. Pin 1 (SWCHA bit 0) carries 19,200-baud
+8-N-1 serial data, sampled from CPU-cycle timestamps; pin 2 (SWCHA bit 1) reports READY high
+when the SpeakJet FIFO can accept data, low when the speech buffer is more than half full. 
+Sound must be enabled to hear speech. Pins 3 and 4 remain connected to the SaveKey EEPROM implementation.
 
 SpeakJetfp synthesizes on ARM9 at an internal rate of 8,026 Hz. Its output is
 filtered, resampled, and mixed with TIA audio for both normal and WAVE DIRECT
@@ -95,7 +95,9 @@ word/token transitions. Generation has an approximately 90-second deadline;
 both control discovery and synthesis poll it. The deadline temporarily uses
 ARM9 Timer 3 and restores it before CPU profiling starts. A timeout discards
 the partial bank, displays `CACHE TIMEOUT - USING FULL`, and uses real-time
-synthesis. Unsupported ROMs start directly with real-time synthesis, without a
+synthesis. A completed cache is written to a temporary file
+and renamed; storage errors are reported and a completed in-memory cache remains
+usable. Unsupported ROMs start directly with real-time synthesis, without a
 fallback message or cache-generation delay.
 
 The CDFJ+ folded LDA/STA path and CDFJ++ rewritten opcode `0x62` preserve LDA's
@@ -154,6 +156,28 @@ after ROM/cache I/O. Tagged ARM7 queries check readable control/master
 registers and acknowledge the new playback configuration; write-only
 source/timer/length registers are represented by their last programmed values.
 
+## AtariVox sound generation and mixing
+
+AtariVox uses ARM9 fixed-point synthesis in main RAM and mixes speech into both
+normal and WAVE DIRECT audio. The hardware-style output mode is retained across
+SpeakJet reset commands, along with the selected rendering rate; the more
+expensive clean-output filter is not used. The output filter coefficients track
+the rendering rate, while the chip's internal 8,026 Hz synthesis clock is unchanged.
+Speech PCM is resampled to StellaDS's Sound setting: approximately 10.47, 15.70,
+20.93, or 31.40 kHz (15.78 kHz for WAVE DIRECT). The 22.05 kHz default is close to
+the usual DSi 20.93 kHz output; 11.025 and 16 kHz offer lower-cost options. These rates are
+independent of the TIA sound rate, so changing AtariVox SR does not change game pitch.
+Speech defaults to a 2x (+6 dB) mixing boost. TIA audio is DC-filtered but retains
+full game volume while AtariVox is selected; the final mix is clamped to 16-bit.
+Use `AVOX GAIN` to rebalance speech if needed. A roughly 33 ms speech prebuffer and small adaptive
+playback-rate corrections accommodate frame/timer jitter and clock drift.
+ARM9 synthesis avoids wide oscillator/segment timing divisions and caches
+unchanged noise-filter coefficients without changing the PCM output.
+When the chip is idle and its filters have reached a silent fixed point, it
+skips redundant filter processing while preserving sample-clock phase.
+Speech adds CPU overhead; a lower Sound setting can reduce the output mixing
+cost on slower hardware.
+
 ## Developer profiling
 
 Normal builds disable AtariVox telemetry. To enable it, source the devkit
@@ -182,5 +206,52 @@ Ignore the first reading after a long menu pause. To return to a normal build,
 repeat the header-touch command and run `make -j2 ATARIVOX_PROFILE=0`; changing
 compiler flags alone does not invalidate existing objects.
 
-The [README](README.md) lists native regression commands
-and optional ROM fixtures.
+##Native regression commands and optional ROM fixtures.
+
+AtariVox-related tests:
+-----------------------
+The focused CDFJ flag regression compiles the actual LDA/STA instruction cases
+without building the DS emulator. Run from the source root:
+
+```sh
+test_dir=$(mktemp -d)
+sed -n '/^case 0xa9:/,/^case 0xa5:/{ /^case 0xa5:/!p; }' arm9/source/emucore/M6502Low.ins > "$test_dir/cdfj_lda.inc"
+sed -n '/^case 0x62:/,/^break;/p' arm9/source/emucore/M6502Low.ins > "$test_dir/cdfj_fast_sta.inc"
+g++ -O2 -Wall -Wextra -Werror -I"$test_dir" tests/cdfj_flags_test.cpp -o "$test_dir/cdfj_flags_test"
+"$test_dir/cdfj_flags_test"
+```
+
+The native speech regression accepts optional Gorf and Wizard demo fixtures,
+followed by rubyQ, Stratovox, both Frantic ROMs and StratO Gems. It checks word PCM, inherited
+controls, streamed phrases, malformed drivers, bounded aborts and disk roundtrips:
+
+```sh
+test_dir=$(mktemp -d)
+gcc -O2 -Wall -Wextra -Werror -Wno-sign-compare -DATARIVOX_PROFILE=0 \
+  tests/speakjetfp_test.c -o "$test_dir/speakjetfp_test"
+"$test_dir/speakjetfp_test" /path/to/Gorf-demo.bin /path/to/Wizard-demo.bin /path/to/rubyQ-full.bin /path/to/Stratovox-full.bin /path/to/Frantic-20230917.bin /path/to/Frantic-20231002.bin /path/to/StratOGems.bin
+```
+
+The ARM7 audio regression extracts the actual production handlers and replaces
+hardware registers/FIFO functions with test doubles:
+
+```sh
+test_dir=$(mktemp -d)
+sed -n '/^static EmuSoundState/,$p' arm7/source/emusoundfifo.c > "$test_dir/emu_sound_handler.inc"
+gcc -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -Wno-sign-compare -Wno-unused-parameter \
+  -I"$test_dir" tests/emu_sound_test.c -o "$test_dir/emu_sound_test"
+"$test_dir/emu_sound_test"
+```
+
+The loading-stack regression executes the actual ARM trampoline with a nested
+8 KiB stack workload, checking arguments, return values, alignment and original
+stack restoration. It requires an ARM Linux cross-compiler and QEMU:
+
+```sh
+test_dir=$(mktemp -d)
+arm-linux-gnueabi-gcc -static -O2 -march=armv5te -mtune=arm946e-s \
+  -Wall -Wextra -Werror tests/game_load_stack_test.c arm9/source/GameLoadStack.s \
+  -o "$test_dir/game_load_stack_test"
+qemu-arm -cpu arm946 "$test_dir/game_load_stack_test"
+```
+
