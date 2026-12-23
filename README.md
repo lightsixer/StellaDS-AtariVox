@@ -25,6 +25,7 @@ Generally the internal database uses the NTSC No-Intro or ROMHUNTER roms (these 
 * Virtually all popular bankswitching is supported up to 512K of ROM and 32K of RAM (similar to the Harmony Encore specifications).
 * Wide range of controllers including joystick, paddles, driving controller, booster grip, keypad, Genesis 2-button and more.
 * Savekey Support with backing 32K EEPROM.
+* AtariVox+Savekey Support for speech in compatible games.
 * DPC+ Arm-Assisted games supported! (DSi or above needed for full speed).
 * CDF/CDFJ/CDFJ+ Arm-Assisted games supported! (DSi or above needed for full speed).
 * FA2 and Cherity supported with backing EEPROM support.
@@ -97,7 +98,7 @@ loaded.
 Here is a description of the configuration items you can adjust. Be sure to 
 press the START button to save out your configuration after making changes:
 
-* Controller:      Most games use `LEFTJOY+SAVEKEY`. Choose `LEFTJOY+ATARIVOX` for a left joystick with AtariVox speech and SaveKey EEPROM on the right port. Save the setting and reload the game after changing controller type.
+* Controller:      Most games use `LEFTJOY+SAVEKEY` but you can change this. Choose `LEFTJOY+ATARIVOX` for a left joystick with AtariVox speech and SaveKey EEPROM on the right port. Save the setting and reload the game after changing controller type.
 * Bankswitch:      The system tries to auto-detect the correct bankswitching scheme but you can override that here if needed.
 * Frame Blend:     Normal is fastest. Flicker free combines even/odd frames and it's pretty fast (10% hit to emulation speed which is no problem on most games) and effective at eliminating flicker. Background/Black mode is the slowest and will help with games that show background/black on one frame and sprites on the other (a simple blending will cause the sprites to disappear - Missile Command is one such game).
 * TV Type:         NTSC vs PAL. Reload your game after saving this setting.
@@ -116,58 +117,40 @@ press the START button to save out your configuration after making changes:
 * AtariVox Gain:   `AVOX GAIN` on page 2 adjusts speech independently of TIA audio: 0.5x, 1x, 1.5x, 2x (default), 3x, or 4x. Changes apply when closing the menu, without reloading. Press START to save the gain for this game. Higher gains can clip.
 * AtariVox SR:     `AVOX SR` on page 2 selects SpeakJetfp's PCM rendering rate: 11.025, 16, 22.05 (default), 44.1, or 48 kHz. Save the setting and reload the game to apply it. Lower rates reduce output filtering and resampling work, not the chip's internal synthesis clock or speech speed.
 
-Speech caching is automatic when AtariVox is enabled. Recognized ROMs load or
-build a speech cache; other ROMs use real-time synthesis. Recognition follows
-speech-driver and data patterns, not filenames or checksums, so not every ROM
-variant is necessarily supported. Current drivers cover Gorf Arcade, Wizard of
-Wor Arcade, rubyQ, Stratovox, Frantic and StratO Gems Deluxe.
+AtariVox Speech Notes:
+-----------------------
+Speech caching is applied automatically to some games when AtariVox is enabled. 
+Certain recognized ROMs load or build a speech cache for performance, while all 
+other ROMs use real-time synthesis. Recognition follows speech-driver and data patterns, 
+not filenames or checksums, so not every ROM variant is necessarily supported. 
+Current drivers cover Gorf Arcade, Wizard of Wor Arcade, rubyQ, Stratovox, Frantic and StratOGems Deluxe.
 
 Caches are stored as `/data/atarivox/<rom_file_name>.avcache`, including the ROM
 extension. Their contents are bound to the ROM image, so different images with
 the same filename cannot reuse the wrong cache. Missing or invalid caches are
-rebuilt for supported games. A completed cache is written to a temporary file
-and renamed; storage errors are reported and a completed in-memory cache remains
-usable. Cache generation stops after approximately 90 seconds and falls back to
-real-time synthesis. Unsupported games start without waiting for cache generation.
-Output rate and gain changes do not require rebuilding a cache.
+rebuilt for supported games. Cache generation stops after approximately 90 seconds and falls back to
+real-time synthesis. Wizard of Wor Arcade takes a particularly long time to build the 
+cache (more than 1 minutes) but should complete, while most other games generate their cache
+within a few seconds.  After the cache is built for the first time it will be quickly loaded
+from file on subsequent runs, so cache generation is usually a one-time event.  Users
+can force a cache rebuild simply by deleting or renaming the underlying cache file. 
+Atarivox output sample rate and gain setting changes do not require rebuilding a cache. 
+AtariVox games without caching support start immediately with real-time speech synthesis. 
 
-Speech caching consumes additional memory. Wizard of Wor can require roughly
-4.5 MiB for its bank; DSi mode is recommended. Cached speech can differ slightly
-in timing and transitions from real-time synthesis. Unexpected commands also
-fall back to real-time synthesis.
 
-See [ATARIVOX.md](ATARIVOX.md) for driver recognition, cache format, and
-developer profiling details.
+Speech caching consumes additional memory. Wizard of Wor Arcade generates the largest
+cache, requiring about 4.5 MiB for its bank; most supported caches are roughly 1MB. However,
+DSi mode is likely required for cached speech and possibly AtariVox in general.  Cached speech can 
+differ very slightly in timing and transitions from real-time synthesis, but the general
+quality is quite good. Unexpected speech commands also dynamically fall back to real-time synthesis.
 
-AtariVox is selected through Controller. Serial data uses SWCHA bit 0; READY uses bit 1 (high when ready,
-low when the speech buffer is more than half full). Sound must be enabled to
-hear speech. Save states remain available with AtariVox. Restoring a state
+Saved game states remain available with AtariVox. Restoring a state
 resets speech and discards any phrase in progress rather than restoring the
 speech chip's state. SaveKey EEPROM contents are not rolled back; the existing
 restriction on saving/restoring while the EEPROM is busy still applies.
 
-AtariVox uses ARM9 fixed-point synthesis in main RAM and mixes speech into both
-normal and WAVE DIRECT audio. The hardware-style output mode is retained across
-SpeakJet reset commands, along with the selected rendering rate; the more
-expensive clean-output filter is not used. The output filter coefficients track
-the rendering rate, while the chip's internal 8,026 Hz synthesis clock is unchanged.
-Speech PCM is resampled to StellaDS's Sound setting: approximately 10.47, 15.70,
-20.93, or 31.40 kHz (15.78 kHz for WAVE DIRECT). The 22.05 kHz default is close to
-the usual DSi 20.93 kHz output; 11.025 and 16 kHz offer lower-cost options. These rates are
-independent of the TIA sound rate, so changing AtariVox SR does not change game pitch.
-Speech defaults to a 2x (+6 dB) mixing boost. TIA audio is DC-filtered but retains
-full game volume while AtariVox is selected; the final mix is clamped to 16-bit.
-Use `AVOX GAIN` to rebalance speech if needed. A roughly 33 ms speech prebuffer and small adaptive
-playback-rate corrections accommodate frame/timer jitter and clock drift.
-ARM9 synthesis avoids wide oscillator/segment timing divisions and caches
-unchanged noise-filter coefficients without changing the PCM output.
-When the chip is idle and its filters have reached a silent fixed point, it
-skips redundant filter processing while preserving sample-clock phase.
-Speech adds CPU overhead; a lower Sound setting can reduce the output mixing
-cost on slower hardware.
-
-These options are spread across two (2) pages ... use the L/R shoulder buttons to switch pages. This gets you access to some global settings for sound quality and default color palette (after saving, new games loaded will use the global settings by default and you can tweak individual games as desired).
-
+See [ATARIVOX.md](ATARIVOX.md) for driver recognition, cache format, and
+developer profiling details.
 
 Screen Settings:
 -----------------------
@@ -303,51 +286,6 @@ Windows but I've never done it and don't know how.
 If you try to build on a newer gcc, you will likely find it bloats the code a bit and you'll run out of ITCM_CODE memory.
 If this happens, first try pulling some of the ITCM_CODE declarations in areas that aren't heavily utilized.
 
-The focused CDFJ flag regression compiles the actual LDA/STA instruction cases
-without building the DS emulator. Run from the source root:
-
-```sh
-test_dir=$(mktemp -d)
-sed -n '/^case 0xa9:/,/^case 0xa5:/{ /^case 0xa5:/!p; }' arm9/source/emucore/M6502Low.ins > "$test_dir/cdfj_lda.inc"
-sed -n '/^case 0x62:/,/^break;/p' arm9/source/emucore/M6502Low.ins > "$test_dir/cdfj_fast_sta.inc"
-g++ -O2 -Wall -Wextra -Werror -I"$test_dir" tests/cdfj_flags_test.cpp -o "$test_dir/cdfj_flags_test"
-"$test_dir/cdfj_flags_test"
-```
-
-The native speech regression accepts optional Gorf and Wizard demo fixtures,
-followed by rubyQ, Stratovox, both Frantic ROMs and StratO Gems. It checks word PCM, inherited
-controls, streamed phrases, malformed drivers, bounded aborts and disk roundtrips:
-
-```sh
-test_dir=$(mktemp -d)
-gcc -O2 -Wall -Wextra -Werror -Wno-sign-compare -DATARIVOX_PROFILE=0 \
-  tests/speakjetfp_test.c -o "$test_dir/speakjetfp_test"
-"$test_dir/speakjetfp_test" /path/to/Gorf-demo.bin /path/to/Wizard-demo.bin /path/to/rubyQ-full.bin /path/to/Stratovox-full.bin /path/to/Frantic-20230917.bin /path/to/Frantic-20231002.bin /path/to/StratOGems.bin
-```
-
-The ARM7 audio regression extracts the actual production handlers and replaces
-hardware registers/FIFO functions with test doubles:
-
-```sh
-test_dir=$(mktemp -d)
-sed -n '/^static EmuSoundState/,$p' arm7/source/emusoundfifo.c > "$test_dir/emu_sound_handler.inc"
-gcc -O2 -Wall -Wextra -Werror -Wno-pointer-to-int-cast -Wno-sign-compare -Wno-unused-parameter \
-  -I"$test_dir" tests/emu_sound_test.c -o "$test_dir/emu_sound_test"
-"$test_dir/emu_sound_test"
-```
-
-The loading-stack regression executes the actual ARM trampoline with a nested
-8 KiB stack workload, checking arguments, return values, alignment and original
-stack restoration. It requires an ARM Linux cross-compiler and QEMU:
-
-```sh
-test_dir=$(mktemp -d)
-arm-linux-gnueabi-gcc -static -O2 -march=armv5te -mtune=arm946e-s \
-  -Wall -Wextra -Werror tests/game_load_stack_test.c arm9/source/GameLoadStack.s \
-  -o "$test_dir/game_load_stack_test"
-qemu-arm -cpu arm946 "$test_dir/game_load_stack_test"
-```
-
 Thanks and Credits :
 -----------------------
 * To Bradford W. Mott and Stephen Anthony and various contributors for Stella (http://stella.sourceforge.net/)
@@ -356,9 +294,14 @@ Thanks and Credits :
 * To Alekmaul and The Chuckster for porting Stella to the DS.
 * To John Champeau for his support in helping me optimize the emualtor for his advanced arm-assisted games.
 * To Andrew Davie for the MIT-licensed SpeakJet emulation used for AtariVox speech.
+* To Brad Davis for the fixed-point SpeakJet adaptation and AtariVox implementation.
 
 Version History:
 -----------------------
+8.6\* : 24-Dec-2026(\*) by wavemotion-dave
+  * AtariVox real-time speech synthesis for compatible games, with performance-enhancing speech caching for certain titles.
+  * Fixed for Save/Restore state file path bug when launching .a26 roms from TwilightMenu++
+    
 8.5 : 10-Dec-2026 by wavemotion-dave
   * Improved Meltdown graphics rendering so the two right-most columns are more round.
   * Improved TIA memory fills (ARM9 pipeline optimization) for another frame of improved performance.
