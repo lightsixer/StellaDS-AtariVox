@@ -180,6 +180,12 @@ cost on slower hardware.
 
 ## Developer profiling
 
+Runtime `stderr` diagnostics are routed to the no$gba debug output rather than
+the boot text console. The UI reuses the boot console's VRAM, so continuing to
+print there would overwrite screen graphics. FAT initialization errors still
+use the visible boot console; runtime storage and timeout errors retain their
+explicit UI notifications.
+
 Normal builds disable AtariVox telemetry. To enable it, source the devkit
 environment and run from the source root:
 
@@ -210,6 +216,16 @@ compiler flags alone does not invalidate existing objects.
 
 AtariVox-related tests:
 -----------------------
+The boot-console regression checks that FAT initialization errors remain visible
+and runtime diagnostics are redirected before the UI reuses console VRAM:
+
+```sh
+test_dir=$(mktemp -d)
+sed -n '/^int main(/,$p' arm9/source/main.cpp > "$test_dir/main_console.inc"
+g++ -O2 -Wall -Wextra -Werror -I"$test_dir" tests/main_console_test.cpp -o "$test_dir/main_console_test"
+"$test_dir/main_console_test"
+```
+
 The focused CDFJ flag regression compiles the actual LDA/STA instruction cases
 without building the DS emulator. Run from the source root:
 
