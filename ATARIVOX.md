@@ -65,12 +65,16 @@ still experience slight frame drops during speech.
 Additional driver and test details:
 
 * **Gorf Arcade:** The extractor derives the phrase and word-table locations
-  from the CDFJ+ 6502 speech driver rather than a fixed ROM identity. The tested
-  NTSC demo produces 115 entries and an approximately 1 MiB bank.
+  from the CDFJ+ 6502 speech driver rather than a fixed ROM identity or bank
+  offset. It scans for shared serial and word-pointer patterns, tolerating
+  relocated code and NOP padding, then validates the Gorf-specific phrase and
+  control format. The tested NTSC demo produces 115 entries and an
+  approximately 1 MiB bank.
 * **Wizard of Wor Arcade:** The demo contains 189 words and 71 phrases. Its
   driver does not reset controls between words, so matching includes inherited
   control state. Direct pause tokens, ambiguous word boundaries, and repeated
-  phonemes are handled by the cache.
+  phonemes are handled by the cache. Discovery shares the Gorf serial and
+  word-pointer checks while retaining Wizard-specific phrase validation.
 * **rubyQ:** The ARM queue concatenates up to two FF-terminated streams and
   sends one byte per frame through its 6502 serial routine. Detection resolves
   Thumb queue calls and PC-relative ROM pointers. Native tests exercise every

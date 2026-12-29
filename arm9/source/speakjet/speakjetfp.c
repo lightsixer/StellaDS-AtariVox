@@ -1904,73 +1904,57 @@ static bool rom_extract_stratogems(const uint8_t *image, size_t size, sjfp_rom_b
   return true;
 }
 
-static bool rom_extract_wizard(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
+static bool rom_extract_wizard(const uint8_t *p, unsigned phrases, unsigned low,
+                               unsigned high, unsigned driver_end, sjfp_rom_bank *bank,
                                rom_layout *layout, enum sjfp_rom_result *result) {
-  for (unsigned offset = 0x1000; offset + 0x1000 <= size; offset += 0x1000) {
-    const uint8_t *p = image + offset;
-    for (unsigned entry = 0; entry + 0x91 < 0x1000; ++entry) {
-      const uint8_t *driver = p + entry;
-      if (driver[0] != 0xe0 || driver[1] != 255 || driver[2] != 0xf0 ||
-          driver[3] != 0x11 || driver[4] != 0x8a || driver[5] != 0x0a ||
-          driver[6] != 0xaa || driver[7] != 0xbd || driver[0x0c] != 0xbd ||
-          driver[0x1a] != 0xad || driver[0x1b] != 0x80 || driver[0x1c] != 2 ||
-          driver[0x46] != 0xc9 || driver[0x47] != 1 ||
-          driver[0x51] != 0xbd || driver[0x56] != 0xbd ||
-          driver[0x78] != 0x8d || driver[0x79] != 0x81 || driver[0x7a] != 2) continue;
-      unsigned phrases = rom_address(driver + 8);
-      unsigned low = rom_address(driver + 0x52), high = rom_address(driver + 0x57);
-      if (rom_address(driver + 0x0d) != phrases + 1 ||
-          low <= 0xd000 + entry + 0x91 || high <= low || high - low > 223 ||
-          high - low < 3 || high + high - low >= phrases || phrases >= 0xdfff) return false;
-      unsigned count = high - low;
-      if (!rom_allocate(bank, ROM_VARIANTS, result)) return false;
-      bank->stream_words = true;
-      bank->count = count + 32;
-      for (unsigned i = 0; i < count; ++i) {
-        unsigned address = p[low - 0xd000 + i] | (unsigned)p[high - 0xd000 + i] << 8;
-        if (address < 0xd000 + entry + 0x91 || address >= low) return false;
-        rom_word *word = &bank->words[i];
-        for (unsigned at = address; ; ++at) {
-          if (at >= low) return false;
-          uint8_t byte = p[at - 0xd000];
-          if (byte == 255) break;
-          if (word->length == ROM_BYTES) return false;
-          word->commands[word->length++] = byte;
-        }
-        if (!word->length) return false;
-        for (unsigned at = 0; at < word->length;) {
-          uint8_t code = word->commands[at++];
-          if (!(code <= 8 || code == 14 || code == 15 ||
-                (code >= 20 && code <= 23) || code == 26 || code == 30 ||
-                code == 31 || (code >= 128 && code <= 199))) return false;
-          if (sj_command_size(code) == 2 && ++at > word->length) return false;
-        }
-      }
-      layout->bank = p;
-      layout->phrases = p + phrases - 0xd000;
-      layout->word_count = count;
-      for (unsigned i = 0; i < 127 && phrases + 2 * i + 1 < 0xe000; ++i) {
-        unsigned address = rom_address(layout->phrases + 2 * i);
-        if (address < high + count || address >= phrases) break;
-        for (unsigned at = address; ; ++at) {
-          if (at >= phrases) return false;
-          uint8_t token = p[at - 0xd000];
-          if (token == 255) break;
-          if (token >= 32) {
-            if (token - 32u >= count) return false;
-          } else {
-            if (!(token <= 8 || token == 14 || token == 15 || token == 31)) return false;
-            rom_word *literal = &bank->words[count + token];
-            literal->commands[0] = token;
-            literal->length = 1;
-          }
-        }
-        ++layout->phrase_count;
-      }
-      return layout->phrase_count > 1;
+  if (low <= 0xd000 + driver_end || high <= low || high - low > 223 ||
+      high - low < 3 || high + high - low >= phrases || phrases >= 0xdfff) return false;
+  unsigned count = high - low;
+  if (!rom_allocate(bank, ROM_VARIANTS, result)) return false;
+  bank->stream_words = true;
+  bank->count = count + 32;
+  for (unsigned i = 0; i < count; ++i) {
+    unsigned address = p[low - 0xd000 + i] | (unsigned)p[high - 0xd000 + i] << 8;
+    if (address < 0xd000 + driver_end || address >= low) return false;
+    rom_word *word = &bank->words[i];
+    for (unsigned at = address; ; ++at) {
+      if (at >= low) return false;
+      uint8_t byte = p[at - 0xd000];
+      if (byte == 255) break;
+      if (word->length == ROM_BYTES) return false;
+      word->commands[word->length++] = byte;
+    }
+    if (!word->length) return false;
+    for (unsigned at = 0; at < word->length;) {
+      uint8_t code = word->commands[at++];
+      if (!(code <= 8 || code == 14 || code == 15 ||
+            (code >= 20 && code <= 23) || code == 26 || code == 30 ||
+            code == 31 || (code >= 128 && code <= 199))) return false;
+      if (sj_command_size(code) == 2 && ++at > word->length) return false;
     }
   }
-  return false;
+  layout->bank = p;
+  layout->phrases = p + phrases - 0xd000;
+  layout->word_count = count;
+  for (unsigned i = 0; i < 127 && phrases + 2 * i + 1 < 0xe000; ++i) {
+    unsigned address = rom_address(layout->phrases + 2 * i);
+    if (address < high + count || address >= phrases) break;
+    for (unsigned at = address; ; ++at) {
+      if (at >= phrases) return false;
+      uint8_t token = p[at - 0xd000];
+      if (token == 255) break;
+      if (token >= 32) {
+        if (token - 32u >= count) return false;
+      } else {
+        if (!(token <= 8 || token == 14 || token == 15 || token == 31)) return false;
+        rom_word *literal = &bank->words[count + token];
+        literal->commands[0] = token;
+        literal->length = 1;
+      }
+    }
+    ++layout->phrase_count;
+  }
+  return layout->phrase_count > 1;
 }
 
 static bool rom_scan_word(sj_chip *source, const rom_word *word, const sj_controls *initial,
@@ -2091,37 +2075,12 @@ static bool rom_prepare_streams(sjfp_rom_bank *bank, sj_chip *source, const rom_
   return true;
 }
 
-static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
-                        rom_layout *layout, enum sjfp_rom_result *result) {
-  /* Gorf's CDFJ+ speech bank uses D000 addresses and a low-byte phrase
-   * directory. Derive table locations from the driver, not a ROM identity. */
-  if (!image || size != 32768) return false;
-  const uint8_t *p = image + 0x1800;
-  if (p[0] != 0x2c || p[1] != 0xf4 || p[2] != 0x1f || p[3] != 0x4c) {
-    if (rom_extract_ruby(image, size, bank, layout, result)) return true;
-    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    if (rom_extract_frantic(image, size, bank, layout, result)) return true;
-    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    if (rom_extract_stratovox(image, size, bank, layout, result)) return true;
-    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    if (rom_extract_stratogems(image, size, bank, layout, result)) return true;
-    if (bank->words || *result == SJFP_ROM_NOMEM) return false;
-    return rom_extract_wizard(image, size, bank, layout, result);
-  }
-  unsigned entry = rom_address(p + 4);
-  if (entry < 0xd000 || entry > 0xdf00) return false;
-  const uint8_t *driver = p + entry - 0xd000;
-  if (driver[0] != 0xa6 || driver[2] != 0x30 || driver[6] != 0xc9 ||
-      driver[7] != 255 || driver[0x0a] != 0xbd || driver[0x0f] != 0xa0 ||
-      driver[0x10] != 0xd0 || driver[0x11] != 0xe0 ||
-      driver[0x60] != 0xc9 || driver[0x61] != 106 ||
-      driver[0x68] != 0xbd || driver[0x6d] != 0xbd ||
-      driver[0x86] != 0x8d || driver[0x87] != 0x81 || driver[0x88] != 2) return false;
-  unsigned phrases = rom_address(driver + 0x0b);
-  unsigned low = rom_address(driver + 0x69);
-  unsigned high = rom_address(driver + 0x6e);
-  if (phrases < 0xd006 || low <= phrases || high <= low || high >= entry ||
-      high - low != entry - high || high - low > ROM_WORDS) return false;
+static bool rom_extract_gorf(const uint8_t *p, unsigned phrases, unsigned low, unsigned high,
+                             unsigned split, unsigned alternate, sjfp_rom_bank *bank,
+                             enum sjfp_rom_result *result) {
+  if (phrases < 0xd006 || low <= phrases || high <= low ||
+      high - low > ROM_WORDS || high + high - low > 0xe000 ||
+      alternate >= high - low) return false;
   bank->count = high - low;
   if (!rom_allocate(bank, ROM_WORDS, result)) return false;
   unsigned first = 0xffff;
@@ -2149,9 +2108,9 @@ static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
       if (sj_command_size(code) == 2 && ++at > word->length) return false;
     }
   }
-  if (first - phrases > 64 || driver[0x12] >= first - phrases || bank->count <= 106) return false;
+  if (first - phrases > 64 || split >= first - phrases) return false;
   for (unsigned i = 0; i < first - phrases; ++i) {
-    unsigned at = 0xd000 + p[phrases - 0xd000 + i] + (i >= driver[0x12] ? 256 : 0);
+    unsigned at = 0xd000 + p[phrases - 0xd000 + i] + (i >= split ? 256 : 0);
     for (;;) {
       if (at < 0xd006 || at >= phrases) return false;
       uint8_t word = p[at++ - 0xd000];
@@ -2160,6 +2119,207 @@ static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
     }
   }
   return true;
+}
+
+static bool rom_cdf_op(const uint8_t *p, unsigned *at, uint8_t op,
+                       unsigned size, unsigned *operand) {
+  unsigned nops = 0;
+  while (*at < 0x1000 && p[*at] == 0xea && nops++ < 8) ++*at;
+  if (*at + size > 0x1000 || p[*at] != op) return false;
+  if (operand) *operand = size == 3 ? rom_address(p + *at + 1) :
+                          size == 2 ? p[*at + 1] : 0;
+  *at += size;
+  return true;
+}
+
+static bool rom_cdf_pair(const uint8_t *p, unsigned *at, unsigned *low, unsigned *high) {
+  unsigned zp, next;
+  return rom_cdf_op(p, at, 0xbd, 3, low) && rom_cdf_op(p, at, 0x85, 2, &zp) &&
+         rom_cdf_op(p, at, 0xbd, 3, high) && rom_cdf_op(p, at, 0x85, 2, &next) &&
+         next == ((zp + 1) & 255);
+}
+
+static int rom_cdf_branch(unsigned end, unsigned operand) {
+  return (int)end + (int8_t)operand;
+}
+
+static bool rom_cdf_phrase(const uint8_t *p, unsigned *at, bool wizard,
+                           unsigned *phrases, unsigned *split) {
+  unsigned value, zp, next, branch;
+  if (wizard) {
+    if (!rom_cdf_op(p, at, 0xe0, 2, &value) || value != 255 ||
+        !rom_cdf_op(p, at, 0xf0, 2, &branch)) return false;
+    int target = rom_cdf_branch(*at, branch);
+    return rom_cdf_op(p, at, 0x8a, 1, NULL) && rom_cdf_op(p, at, 0x0a, 1, NULL) &&
+           rom_cdf_op(p, at, 0xaa, 1, NULL) && rom_cdf_pair(p, at, phrases, &next) &&
+           next == *phrases + 1 && target >= (int)*at && target < 0x1000;
+  }
+  if (!rom_cdf_op(p, at, 0xbd, 3, phrases) || !rom_cdf_op(p, at, 0x85, 2, &zp) ||
+      !rom_cdf_op(p, at, 0xa0, 2, &value) || value != 0xd0 ||
+      !rom_cdf_op(p, at, 0xe0, 2, split) || !rom_cdf_op(p, at, 0x30, 2, &branch))
+    return false;
+  int target = rom_cdf_branch(*at, branch);
+  if (!rom_cdf_op(p, at, 0xc8, 1, NULL)) return false;
+  unsigned store = *at;
+  if (!rom_cdf_op(p, at, 0x84, 2, &next) || next != ((zp + 1) & 255)) return false;
+  return target >= (int)store && target <= (int)*at - 2;
+}
+
+static bool rom_cdf_ready(const uint8_t *p, unsigned *at) {
+  unsigned value;
+  return rom_cdf_op(p, at, 0xad, 3, &value) && value == 0x0280 &&
+         rom_cdf_op(p, at, 0x29, 2, &value) && value == 2;
+}
+
+static bool rom_cdf_words(const uint8_t *p, unsigned *at, bool wizard,
+                          unsigned *low, unsigned *high, unsigned *alternate) {
+  unsigned value, branch;
+  int target, special = -1, pause = -1;
+  if (wizard) {
+    if (!rom_cdf_op(p, at, 0xc9, 2, &value) || value != 32 ||
+        !rom_cdf_op(p, at, 0x90, 2, &branch)) return false;
+    target = rom_cdf_branch(*at, branch);
+    if (!rom_cdf_op(p, at, 0x38, 1, NULL) ||
+        !rom_cdf_op(p, at, 0xe9, 2, &value) || value != 32 ||
+        !rom_cdf_op(p, at, 0xaa, 1, NULL) ||
+        !rom_cdf_op(p, at, 0xc9, 2, &value) || value != 1 ||
+        !rom_cdf_op(p, at, 0xd0, 2, &branch)) return false;
+    special = rom_cdf_branch(*at, branch);
+    if (!rom_cdf_op(p, at, 0xa5, 2, NULL) ||
+        !rom_cdf_op(p, at, 0x29, 2, &value) || value != 4 ||
+        !rom_cdf_op(p, at, 0xf0, 2, &branch)) return false;
+    pause = rom_cdf_branch(*at, branch);
+    if (!rom_cdf_op(p, at, 0xe8, 1, NULL)) return false;
+  } else {
+    if (!rom_cdf_op(p, at, 0x29, 2, &value) || value != 127 ||
+        !rom_cdf_op(p, at, 0xaa, 1, NULL) ||
+        !rom_cdf_op(p, at, 0xc9, 2, alternate) ||
+        !rom_cdf_op(p, at, 0xd0, 2, &branch)) return false;
+    target = rom_cdf_branch(*at, branch);
+    if (!rom_cdf_op(p, at, 0x18, 1, NULL) ||
+        !rom_cdf_op(p, at, 0x65, 2, NULL) || !rom_cdf_op(p, at, 0xaa, 1, NULL))
+      return false;
+  }
+  const unsigned end = *at + 32 < 0x1000 ? *at + 32 : 0x1000;
+  for (unsigned pos = *at; pos < end; ++pos) {
+    unsigned next = pos;
+    if (p[pos] == 0xbd && rom_cdf_pair(p, &next, low, high) &&
+        (wizard ? target >= (int)next && target < 0x1000 &&
+                  special == (int)pos && pause == (int)pos : target == (int)pos)) {
+      *at = next;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool rom_cdf_gorf_reset(const uint8_t *p, unsigned start, unsigned end,
+                               unsigned *control) {
+  for (unsigned pos = start; pos < end; ++pos) {
+    unsigned at = pos, value;
+    if (p[pos] == 0xc9 && rom_cdf_op(p, &at, 0xc9, 2, &value) && value == 0xe0 &&
+        rom_cdf_op(p, &at, 0xd0, 2, NULL) &&
+        rom_cdf_op(p, &at, 0xa9, 2, &value) && value == 0xe9 &&
+        rom_cdf_op(p, &at, 0x85, 2, control) && at <= end) return true;
+  }
+  return false;
+}
+
+static bool rom_cdf_gorf_prefix(const uint8_t *p, unsigned start, unsigned end,
+                                unsigned control) {
+  for (unsigned pos = start; pos < end; ++pos) {
+    unsigned at = pos, value;
+    if (p[pos] == 0xa9 && rom_cdf_op(p, &at, 0xa9, 2, &value) && value == 0xe0 &&
+        rom_cdf_op(p, &at, 0x85, 2, &value) && value == control &&
+        rom_cdf_op(p, &at, 0x85, 2, NULL) && at <= end) return true;
+  }
+  return false;
+}
+
+static bool rom_cdf_serial(const uint8_t *p, unsigned *at) {
+  unsigned value;
+  return rom_cdf_op(p, at, 0xad, 3, &value) && value == 0x0281 &&
+         rom_cdf_op(p, at, 0x29, 2, &value) && value == 0xfe &&
+         rom_cdf_op(p, at, 0x69, 2, &value) && value == 0 &&
+         rom_cdf_op(p, at, 0x8d, 3, &value) && value == 0x0281 &&
+         rom_cdf_op(p, at, 0xc0, 2, &value) && value == 9 &&
+         rom_cdf_op(p, at, 0xf0, 2, NULL) && rom_cdf_op(p, at, 0xc8, 1, NULL);
+}
+
+enum rom_cdf_result { ROM_CDF_NONE, ROM_CDF_MATCH, ROM_CDF_AMBIGUOUS, ROM_CDF_NOMEM };
+
+static enum rom_cdf_result rom_extract_cdf(const uint8_t *image, size_t size,
+                                            sjfp_rom_bank *bank, rom_layout *layout) {
+  /* The two drivers share serial and word-pointer patterns, but encode phrases
+   * and control state differently. Only attach one fully validated candidate. */
+  bool found = false;
+  for (unsigned offset = 0; offset + 0x1000 <= size; offset += 0x800) {
+    const uint8_t *p = image + offset;
+    for (unsigned entry = 0; entry < 0x1000; ++entry) {
+      bool wizard = p[entry] == 0xe0;
+      if (!wizard && p[entry] != 0xbd) continue;
+      unsigned phrase_end = entry, phrases, split = 0;
+      if (!rom_cdf_phrase(p, &phrase_end, wizard, &phrases, &split)) continue;
+      unsigned ready_limit = phrase_end + 128 < 0x1000 ? phrase_end + 128 : 0x1000;
+      for (unsigned ready = phrase_end; ready < ready_limit; ++ready) {
+        unsigned ready_end = ready;
+        if (p[ready] != 0xad || !rom_cdf_ready(p, &ready_end)) continue;
+        unsigned word_limit = ready_end + 160 < 0x1000 ? ready_end + 160 : 0x1000;
+        for (unsigned word = ready_end; word < word_limit; ++word) {
+          unsigned word_end = word, low, high, alternate = 0, control = 0;
+          if (p[word] != (wizard ? 0xc9 : 0x29) ||
+              !rom_cdf_words(p, &word_end, wizard, &low, &high, &alternate)) continue;
+          if (!wizard && !rom_cdf_gorf_reset(p, ready_end, word, &control)) continue;
+          unsigned serial_limit = word_end + 96 < 0x1000 ? word_end + 96 : 0x1000;
+          for (unsigned serial = word_end; serial < serial_limit; ++serial) {
+            unsigned serial_end = serial;
+            if (p[serial] != 0xad || !rom_cdf_serial(p, &serial_end)) continue;
+            if (!wizard && !rom_cdf_gorf_prefix(p, word_end, serial, control)) continue;
+            sjfp_rom_bank candidate = {0};
+            rom_layout candidate_layout = {0};
+            enum sjfp_rom_result result = SJFP_ROM_UNSUPPORTED;
+            bool valid = wizard ?
+                rom_extract_wizard(p, phrases, low, high, serial_end, &candidate,
+                                   &candidate_layout, &result) :
+                rom_extract_gorf(p, phrases, low, high, split, alternate, &candidate, &result);
+            if (result == SJFP_ROM_NOMEM) {
+              free(candidate.words);
+              free(bank->words);
+              bank->words = NULL;
+              return ROM_CDF_NOMEM;
+            }
+            if (!valid) { free(candidate.words); continue; }
+            if (found) {
+              free(candidate.words);
+              free(bank->words);
+              bank->words = NULL;
+              return ROM_CDF_AMBIGUOUS;
+            }
+            *bank = candidate;
+            *layout = candidate_layout;
+            found = true;
+          }
+        }
+      }
+    }
+  }
+  return found ? ROM_CDF_MATCH : ROM_CDF_NONE;
+}
+
+static bool rom_extract(const uint8_t *image, size_t size, sjfp_rom_bank *bank,
+                        rom_layout *layout, enum sjfp_rom_result *result) {
+  if (!image || size != 32768) return false;
+  enum rom_cdf_result cdf = rom_extract_cdf(image, size, bank, layout);
+  if (cdf == ROM_CDF_MATCH) return true;
+  if (cdf == ROM_CDF_NOMEM) { *result = SJFP_ROM_NOMEM; return false; }
+  if (cdf == ROM_CDF_AMBIGUOUS) return false;
+  if (rom_extract_ruby(image, size, bank, layout, result)) return true;
+  if (bank->words || *result == SJFP_ROM_NOMEM) return false;
+  if (rom_extract_frantic(image, size, bank, layout, result)) return true;
+  if (bank->words || *result == SJFP_ROM_NOMEM) return false;
+  if (rom_extract_stratovox(image, size, bank, layout, result)) return true;
+  if (bank->words || *result == SJFP_ROM_NOMEM) return false;
+  return rom_extract_stratogems(image, size, bank, layout, result);
 }
 
 sjfp_rom_bank* sjfp_new_rom_bank_bounded(const uint8_t* image, size_t size,

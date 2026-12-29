@@ -427,6 +427,97 @@ static sjfp_rom_bank* test_disk_bank(sjfp_rom_bank* original)
   return loaded;
 }
 
+static void test_cdf_discovery(const uint8_t *image, bool wizard, const sjfp_rom_bank *expected)
+{
+  /* Structural fixtures only: move the bank and driver, and insert a NOP. */
+  uint8_t *copy = calloc(32768, 1);
+  assert(copy);
+  const unsigned source = wizard ? 0x6000 : 0x1800;
+  const unsigned destination = 0x2800;
+  memcpy(copy + destination, image + source, 0x1000);
+  uint8_t *p = copy + destination;
+  unsigned entry = wizard ? 0 : rom_address(p + 4) - 0xd000;
+  if (wizard) {
+    for (; entry < 0x1000; ++entry) {
+      unsigned at = entry, phrases, split;
+      if (p[entry] == 0xe0 && rom_cdf_phrase(p, &at, true, &phrases, &split)) break;
+    }
+  }
+  assert(entry + 0x91 < 0x1000);
+  uint8_t driver[0x92];
+  memcpy(driver, p + entry, 0x91);
+  memset(p + entry, 0, 0x91);
+  unsigned insert = wizard ? 10 : 13;
+  memmove(driver + insert + 1, driver + insert, 0x91 - insert);
+  driver[insert] = 0xea;
+  ++driver[3];
+  if (!wizard) {
+    ++driver[9];
+    assert(driver[0x61] == 0xc9);
+    driver[0x62] = 107;
+  }
+  const unsigned relocated = wizard ? 0x20 : 0x800;
+  memcpy(p + relocated, driver, sizeof driver);
+  if (!wizard) rom_put16(p + 4, 0xd000 + relocated);
+
+  enum sjfp_rom_result result;
+  sjfp_rom_bank *actual = sjfp_new_rom_bank(copy, 32768, &result, NULL, NULL);
+  assert(actual && result == SJFP_ROM_OK && actual->count == expected->count &&
+         actual->stream_words == expected->stream_words);
+  for (unsigned w = 0; w < actual->count; ++w) {
+    const rom_word *a = &actual->words[w], *b = &expected->words[w];
+    assert(a->length == b->length && a->count == b->count && a->needed == b->needed &&
+           a->next_variant == b->next_variant && a->sound.length == b->sound.length &&
+           a->sound.shift == b->sound.shift);
+    assert(!memcmp(a->commands, b->commands, ROM_BYTES));
+    assert(rom_controls_equal(&a->initial, &b->initial) &&
+           rom_controls_equal(&a->controls, &b->controls));
+    for (unsigned s = 0; s < a->count; ++s)
+      assert(a->segments[s].start == b->segments[s].start &&
+             a->segments[s].length == b->segments[s].length &&
+             a->segments[s].position == b->segments[s].position);
+    if (a->sound.length)
+      assert(!memcmp(a->sound.samples, b->sound.samples, a->sound.length * sizeof(int16_t)));
+  }
+  sjfp_free_rom_bank(actual);
+
+  for (unsigned offset = 0; offset <= 0x800; offset += 0x800) {
+    memcpy(copy + offset, p, 0x1000);
+    memset(p, 0, 0x1000);
+    sjfp_rom_bank extracted = {0};
+    rom_layout layout = {0};
+    assert(rom_extract(copy, 32768, &extracted, &layout, &result));
+    assert(extracted.stream_words == expected->stream_words && extracted.count <= expected->count);
+    for (unsigned w = 0; w < extracted.count; ++w) {
+      assert(extracted.words[w].length == expected->words[w].length);
+      assert(!memcmp(extracted.words[w].commands, expected->words[w].commands, ROM_BYTES));
+    }
+    free(extracted.words);
+    memcpy(p, copy + offset, 0x1000);
+    memset(copy + offset, 0, 0x1000);
+  }
+
+  unsigned branch = relocated + (wizard ? 3 : 21);
+  uint8_t saved = p[branch];
+  p[branch] = 0;
+  assert(!sjfp_new_rom_bank(copy, 32768, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  p[branch] = saved;
+
+  unsigned semantic = relocated + (wizard ? 0x48 : 0x3d);
+  saved = p[semantic];
+  assert(saved == (wizard ? 1 : 0xe9));
+  p[semantic] = wizard ? 2 : 0xe8;
+  assert(!sjfp_new_rom_bank(copy, 32768, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  p[semantic] = saved;
+
+  memcpy(copy + 0x5000, p, 0x1000);
+  assert(!sjfp_new_rom_bank(copy, 32768, &result, NULL, NULL));
+  assert(result == SJFP_ROM_UNSUPPORTED);
+  free(copy);
+}
+
 static void test_rom_mode(const char* path)
 {
   uint8_t* image = calloc(32768, 1);
@@ -451,6 +542,7 @@ static void test_rom_mode(const char* path)
   assert(bank && result == SJFP_ROM_OK && bank->count == 115);
   assert(rom_progress_count == 116);
   printf("ROM bank: %zu bytes\n", sjfp_rom_bank_bytes(bank));
+  test_cdf_discovery(image, false, bank);
   bank = test_disk_bank(bank);
   sj_chip* source = sj_new();
   sj_chip* cached = sj_new();
@@ -732,16 +824,22 @@ static void test_wizard_mode(const char *path)
   assert(fgetc(input) == EOF);
   fclose(input);
   enum sjfp_rom_result result;
-  uint8_t pointer = image[0x6173];
-  image[0x6173] = 0;
+  unsigned entry = 0x6000;
+  for (; entry < 0x7000; ++entry) {
+    unsigned at = entry - 0x6000, phrases, split;
+    if (image[entry] == 0xe0 && rom_cdf_phrase(image + 0x6000, &at, true, &phrases, &split)) break;
+  }
+  assert(entry < 0x7000);
+  uint8_t pointer = image[entry + 0x57];
+  image[entry + 0x57] = 0;
   assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
   assert(result == SJFP_ROM_UNSUPPORTED);
-  image[0x6173] = pointer;
-  uint8_t tail = image[0x61be];
-  image[0x61be] = 22;
+  image[entry + 0x57] = pointer;
+  uint8_t tail = image[entry + 0xa2];
+  image[entry + 0xa2] = 22;
   assert(!sjfp_new_rom_bank(image, sizeof image, &result, NULL, NULL));
   assert(result == SJFP_ROM_UNSUPPORTED);
-  image[0x61be] = tail;
+  image[entry + 0xa2] = tail;
   test_rom_timeout(image, sizeof image, true);
   rom_progress_count = 0;
   sjfp_rom_bank *bank = sjfp_new_rom_bank(image, sizeof image, &result,
@@ -749,6 +847,7 @@ static void test_wizard_mode(const char *path)
   assert(bank && result == SJFP_ROM_OK && bank->stream_words);
   assert(rom_progress_count == bank->count + 1);
   printf("Wizard ROM bank: %zu bytes, %u entries\n", bank->bytes, bank->count);
+  test_cdf_discovery(image, true, bank);
   bank = test_disk_bank(bank);
   assert(test_stream_words(bank));
   sj_chip *cached = sj_new();
